@@ -339,7 +339,7 @@ else
         if (!string.IsNullOrEmpty(_domainSuffix))
         {
             address = vm.Name + "." + _domainSuffix;
-            displayUsername = username;
+            displayUsername = "VM\\" + username;
         }
         else
         {

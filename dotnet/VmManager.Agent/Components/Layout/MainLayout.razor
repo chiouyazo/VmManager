@@ -2,9 +2,7 @@
 @inject NavigationManager Navigation
 @inject BasicAuthStateProvider AuthState
 @using System.Security.Claims
-@using Microsoft.AspNetCore.Components.Server.ProtectedBrowserStorage
 @using VmManager.Agent.Services
-@inject ProtectedLocalStorage Storage                                                                                                                                                                                                                                                                      
 @inject AuthorizationService AuthService
 @inject IBackgroundTaskManager TaskManager
 @implements IDisposable
@@ -63,7 +61,7 @@
                 }
             </MudNavGroup>
 
-            <MudNavLink Match="NavLinkMatch.Prefix" OnClick="Logout" Icon="@Icons.Material.Filled.Logout">
+            <MudNavLink Href="/auth/logout" ForceLoad="true" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Filled.Logout">
                 <MudText Typo="Typo.caption">Logout</MudText>
             </MudNavLink>
         </MudNavMenu>
@@ -146,9 +144,12 @@
         TaskManager.TasksChanged += OnTasksChanged;
         RefreshTasks();
 
-        if (AuthState.MustChangePassword)
+        bool onChangePassword = Navigation
+            .ToBaseRelativePath(Navigation.Uri)
+            .StartsWith("change-password", StringComparison.OrdinalIgnoreCase);
+        if (AuthState.MustChangePassword && !onChangePassword)
         {
-            Navigation.NavigateTo("/login", forceLoad: true);
+            Navigation.NavigateTo("/change-password");
             return;
         }
     }
@@ -197,14 +198,6 @@
         _hiddenTaskIds.Add(task.Id);
         TaskManager.RemoveTask(task.Id);
         RefreshTasks();
-    }
-
-    private async Task Logout()
-    {
-        await Storage.DeleteAsync("auth_user");
-        await Storage.DeleteAsync("auth_pass");
-        AuthState.Logout();
-        Navigation.NavigateTo("/login", forceLoad: true);
     }
 
     public void Dispose()

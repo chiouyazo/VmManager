@@ -2,6 +2,7 @@ using System.Text.Json;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Components.Authorization;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.HttpOverrides;
 using MudBlazor.Services;
 using Serilog;
@@ -77,14 +78,83 @@ public static class AgentHost
         builder.Services.AddCatalogServices();
         builder.Services.AddAgentServices(vmBackend);
 
+        string dataProtectionDir = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+            "VmManager",
+            "keys"
+        );
         builder
-            .Services.AddAuthentication("Basic")
-            .AddScheme<AuthenticationSchemeOptions, BasicAuthenticationHandler>("Basic", null);
+            .Services.AddDataProtection()
+            .SetApplicationName("VmManager")
+            .PersistKeysToFileSystem(new DirectoryInfo(dataProtectionDir));
+
+        builder
+            .Services.AddAuthentication(AuthSchemes.Smart)
+            .AddPolicyScheme(
+                AuthSchemes.Smart,
+                null,
+                options =>
+                {
+                    options.ForwardDefaultSelector = context =>
+                    {
+                        bool hasBasicHeader =
+                            context
+                                .Request.Headers.Authorization.FirstOrDefault()
+                                ?.StartsWith("Basic ", StringComparison.OrdinalIgnoreCase) == true;
+                        return
+                            !hasBasicHeader
+                            && context.Request.Cookies.ContainsKey(AuthSchemes.CookieName)
+                            ? AuthSchemes.Cookie
+                            : AuthSchemes.Basic;
+                    };
+                }
+            )
+            .AddScheme<AuthenticationSchemeOptions, BasicAuthenticationHandler>(
+                AuthSchemes.Basic,
+                null
+            )
+            .AddCookie(
+                AuthSchemes.Cookie,
+                options =>
+                {
+                    options.Cookie.Name = AuthSchemes.CookieName;
+                    options.Cookie.HttpOnly = true;
+                    options.Cookie.SameSite = SameSiteMode.Lax;
+                    options.Cookie.SecurePolicy = CookieSecurePolicy.SameAsRequest;
+                    options.ExpireTimeSpan = TimeSpan.FromDays(14);
+                    options.SlidingExpiration = true;
+                    options.Events.OnRedirectToLogin = context =>
+                    {
+                        context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+                        return Task.CompletedTask;
+                    };
+                    options.Events.OnRedirectToAccessDenied = context =>
+                    {
+                        context.Response.StatusCode = StatusCodes.Status403Forbidden;
+                        return Task.CompletedTask;
+                    };
+                    options.Events.OnValidatePrincipal = async context =>
+                    {
+                        UserService users =
+                            context.HttpContext.RequestServices.GetRequiredService<UserService>();
+                        UserAccount? account = users.GetByUsername(
+                            context.Principal?.Identity?.Name ?? ""
+                        );
+                        if (account == null)
+                        {
+                            context.RejectPrincipal();
+                            await context.HttpContext.SignOutAsync(AuthSchemes.Cookie);
+                            return;
+                        }
+                        context.ReplacePrincipal(UserPrincipalFactory.Create(account));
+                    };
+                }
+            );
 
         builder.Services.AddSingleton<IAuthorizationHandler, PermissionHandler>();
         builder.Services.AddAuthorization(options =>
         {
-            options.DefaultPolicy = new AuthorizationPolicyBuilder("Basic")
+            options.DefaultPolicy = new AuthorizationPolicyBuilder()
                 .RequireAuthenticatedUser()
                 .Build();
 
@@ -173,6 +243,7 @@ public static class AgentHost
         app.UseSwaggerUI();
         app.MapControllers();
         app.MapHub<ProgressHub>("/hubs/progress");
+        app.MapAuthEndpoints();
         app.MapHealthChecks("/health").AllowAnonymous();
         app.MapRdpEndpoints();
         app.MapPrometheusEndpoints();

@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net;
 using System.Text.Json;
 using Microsoft.Extensions.Logging;
@@ -12,6 +13,20 @@ public class ProxmoxIpResolver : IVmIpResolver
     private readonly ProxmoxVmService _vms;
     private readonly ShellRunner _sh;
     private readonly ILogger<ProxmoxIpResolver> _logger;
+    private readonly ConcurrentDictionary<string, CacheEntry> _cache = new ConcurrentDictionary<
+        string,
+        CacheEntry
+    >(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, Lazy<Task<string?>>> _inFlight =
+        new ConcurrentDictionary<string, Lazy<Task<string?>>>(StringComparer.OrdinalIgnoreCase);
+    private readonly SemaphoreSlim _sweepGate = new SemaphoreSlim(1, 1);
+    private long _lastSweepTicks;
+
+    private static readonly TimeSpan PositiveTtl = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan NegativeTtl = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan SweepCooldown = TimeSpan.FromSeconds(5);
+
+    private sealed record CacheEntry(string? Ip, DateTime ExpiresUtc);
 
     public ProxmoxIpResolver(
         ProxmoxApiClient api,
@@ -34,6 +49,40 @@ public class ProxmoxIpResolver : IVmIpResolver
         string vmName,
         CancellationToken cancellationToken = default
     )
+    {
+        ArgumentNullException.ThrowIfNull(vmName);
+
+        if (
+            _cache.TryGetValue(vmName, out CacheEntry? cached)
+            && cached.ExpiresUtc > DateTime.UtcNow
+        )
+            return cached.Ip;
+
+        Lazy<Task<string?>> lookup = _inFlight.GetOrAdd(
+            vmName,
+            name => new Lazy<Task<string?>>(() => ResolveAndCacheAsync(name))
+        );
+        return await lookup.Value.WaitAsync(cancellationToken);
+    }
+
+    private async Task<string?> ResolveAndCacheAsync(string vmName)
+    {
+        try
+        {
+            string? ip = await ResolveUncachedAsync(vmName);
+            _cache[vmName] = new CacheEntry(
+                ip,
+                DateTime.UtcNow + (ip == null ? NegativeTtl : PositiveTtl)
+            );
+            return ip;
+        }
+        finally
+        {
+            _inFlight.TryRemove(vmName, out _);
+        }
+    }
+
+    private async Task<string?> ResolveUncachedAsync(string vmName)
     {
         int vmid;
         try
@@ -133,12 +182,29 @@ public class ProxmoxIpResolver : IVmIpResolver
             if (string.IsNullOrEmpty(subnet))
                 return null;
 
-            await _sh.RunBashAsync(
-                $"for i in $(seq 1 254); do ping -c 1 -W 0.2 {subnet}.$i > /dev/null 2>&1 & done; wait"
-            );
-            await Task.Delay(300);
+            await _sweepGate.WaitAsync();
+            try
+            {
+                string? afterWait = FindMacInArp(await _sh.RunBashAsync("ip neigh"), mac);
+                if (afterWait != null)
+                    return afterWait;
 
-            return FindMacInArp(await _sh.RunBashAsync("ip neigh"), mac);
+                long sinceSweep = Environment.TickCount64 - Interlocked.Read(ref _lastSweepTicks);
+                if (sinceSweep >= SweepCooldown.TotalMilliseconds)
+                {
+                    await _sh.RunBashAsync(
+                        $"for i in $(seq 1 254); do ping -c 1 -W 0.2 {subnet}.$i > /dev/null 2>&1 & done; wait"
+                    );
+                    await Task.Delay(300);
+                    Interlocked.Exchange(ref _lastSweepTicks, Environment.TickCount64);
+                }
+
+                return FindMacInArp(await _sh.RunBashAsync("ip neigh"), mac);
+            }
+            finally
+            {
+                _sweepGate.Release();
+            }
         }
         catch (Exception ex)
         {

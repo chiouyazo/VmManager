@@ -29,49 +29,43 @@ public class KvmVmService
                 '\n',
                 StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries
             );
-            List<VmInstance> vms = new List<VmInstance>();
-
-            foreach (string name in names)
-            {
-                try
-                {
-                    string info = await _sh.RunBashAsync($"virsh dominfo {Q(name)}");
-                    string state = ParseDomInfoField(info, "State");
-                    string memoryStr = ParseDomInfoField(info, "Max memory");
-                    string cpuStr = ParseDomInfoField(info, "CPU(s)");
-
-                    long memoryKb = 0;
-                    if (!string.IsNullOrEmpty(memoryStr))
-                    {
-                        string numPart = memoryStr.Split(
-                            ' ',
-                            StringSplitOptions.RemoveEmptyEntries
-                        )[0];
-                        long.TryParse(numPart, out memoryKb);
-                    }
-
-                    vms.Add(
-                        new VmInstance
-                        {
-                            Name = name,
-                            State = MapLibvirtState(state),
-                            MemoryAssigned = memoryKb * 1024,
-                            Backend = "KVM",
-                        }
-                    );
-                }
-                catch (Exception ex)
-                {
-                    _logger.LogWarning(ex, "Failed to get info for VM {VmName}", name);
-                }
-            }
-
-            return vms;
+            VmInstance?[] loaded = await Task.WhenAll(names.Select(GetVmInstanceAsync));
+            return loaded.OfType<VmInstance>().ToList();
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Failed to list VMs via virsh");
             return new List<VmInstance>();
+        }
+    }
+
+    private async Task<VmInstance?> GetVmInstanceAsync(string name)
+    {
+        try
+        {
+            string info = await _sh.RunBashAsync($"virsh dominfo {Q(name)}");
+            string state = ParseDomInfoField(info, "State");
+            string memoryStr = ParseDomInfoField(info, "Max memory");
+
+            long memoryKb = 0;
+            if (!string.IsNullOrEmpty(memoryStr))
+            {
+                string numPart = memoryStr.Split(' ', StringSplitOptions.RemoveEmptyEntries)[0];
+                long.TryParse(numPart, out memoryKb);
+            }
+
+            return new VmInstance
+            {
+                Name = name,
+                State = MapLibvirtState(state),
+                MemoryAssigned = memoryKb * 1024,
+                Backend = "KVM",
+            };
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Failed to get info for VM {VmName}", name);
+            return null;
         }
     }
 

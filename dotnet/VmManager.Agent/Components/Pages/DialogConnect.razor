@@ -22,6 +22,7 @@
         </MudStack>
     </DialogContent>
     <DialogActions>
+        <MudButton OnClick="DownloadRdp" StartIcon="@Icons.Material.Filled.Download">Download .rdp</MudButton>
         <MudButton OnClick="Close">Close</MudButton>
     </DialogActions>
 </MudDialog>
@@ -44,6 +45,14 @@
     private async Task CopyUsername()
     {
         await CopyToClipboard(Username);
+    }
+
+    private async Task DownloadRdp()
+    {
+        string content =
+            $"full address:s:{Address}\r\nusername:s:{Username}\r\nprompt for credentials:i:0\r\nenablecredsspsupport:i:1\r\n";
+        string fileName = Address.Split(':')[0].Split('.')[0] + ".rdp";
+        await JS.InvokeVoidAsync("downloadFile", fileName, content);
     }
 
     private async Task CopyToClipboard(string text)

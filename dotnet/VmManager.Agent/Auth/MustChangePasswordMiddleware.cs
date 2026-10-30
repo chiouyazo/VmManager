@@ -14,14 +14,18 @@ public class MustChangePasswordMiddleware
         if (context.User.Identity?.IsAuthenticated == true)
         {
             bool mustChange = context.User.Claims.Any(c =>
-                c.Type == "MustChangePassword" && c.Value == "true"
+                c.Type == AuthSchemes.MustChangePasswordClaim && c.Value == "true"
             );
 
             if (mustChange)
             {
                 string path = context.Request.Path.Value ?? "";
+                bool isUiRequest =
+                    context.User.Identity.AuthenticationType == AuthSchemes.Cookie
+                    && !path.StartsWith("/api", StringComparison.OrdinalIgnoreCase);
                 bool isAllowed =
-                    path.StartsWith("/api/auth/", StringComparison.OrdinalIgnoreCase)
+                    isUiRequest
+                    || path.StartsWith("/api/auth/", StringComparison.OrdinalIgnoreCase)
                     || path.Equals("/api/auth", StringComparison.OrdinalIgnoreCase)
                     || path.Equals("/health", StringComparison.OrdinalIgnoreCase);
 

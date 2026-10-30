@@ -54,7 +54,7 @@ public class BasicAuthenticationHandler : AuthenticationHandler<AuthenticationSc
             List<Claim> claims = [new Claim(ClaimTypes.Name, account.Username)];
 
             if (account.MustChangePassword)
-                claims.Add(new Claim("MustChangePassword", "true"));
+                claims.Add(new Claim(AuthSchemes.MustChangePasswordClaim, "true"));
 
             if (account.IsAdmin)
             {
