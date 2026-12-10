@@ -46,7 +46,7 @@ public static class PrometheusEndpoints
                         foreach (VmMetrics vm in vms)
                             sb.AppendLine(
                                 "vmmanager_vm_cpu_usage_ratio{vm=\""
-                                    + vm.Name
+                                    + PrometheusText.Escape(vm.Name)
                                     + "\"} "
                                     + (vm.CpuPercent / 100).ToString(
                                         "F4",
@@ -59,7 +59,7 @@ public static class PrometheusEndpoints
                         foreach (VmMetrics vm in vms)
                             sb.AppendLine(
                                 "vmmanager_vm_memory_used_bytes{vm=\""
-                                    + vm.Name
+                                    + PrometheusText.Escape(vm.Name)
                                     + "\"} "
                                     + vm.MemoryUsedBytes
                             );
@@ -71,7 +71,7 @@ public static class PrometheusEndpoints
                         foreach (VmMetrics vm in vms)
                             sb.AppendLine(
                                 "vmmanager_vm_memory_assigned_bytes{vm=\""
-                                    + vm.Name
+                                    + PrometheusText.Escape(vm.Name)
                                     + "\"} "
                                     + vm.MemoryAssignedBytes
                             );
@@ -81,7 +81,7 @@ public static class PrometheusEndpoints
                         foreach (VmMetrics vm in vms)
                             sb.AppendLine(
                                 "vmmanager_vm_disk_read_bytes_total{vm=\""
-                                    + vm.Name
+                                    + PrometheusText.Escape(vm.Name)
                                     + "\"} "
                                     + vm.DiskReadBytesTotal
                             );
@@ -93,7 +93,7 @@ public static class PrometheusEndpoints
                         foreach (VmMetrics vm in vms)
                             sb.AppendLine(
                                 "vmmanager_vm_disk_write_bytes_total{vm=\""
-                                    + vm.Name
+                                    + PrometheusText.Escape(vm.Name)
                                     + "\"} "
                                     + vm.DiskWriteBytesTotal
                             );
@@ -105,7 +105,7 @@ public static class PrometheusEndpoints
                         foreach (VmMetrics vm in vms)
                             sb.AppendLine(
                                 "vmmanager_vm_net_rx_bytes_total{vm=\""
-                                    + vm.Name
+                                    + PrometheusText.Escape(vm.Name)
                                     + "\"} "
                                     + vm.NetworkRxBytesTotal
                             );
@@ -115,7 +115,7 @@ public static class PrometheusEndpoints
                         foreach (VmMetrics vm in vms)
                             sb.AppendLine(
                                 "vmmanager_vm_net_tx_bytes_total{vm=\""
-                                    + vm.Name
+                                    + PrometheusText.Escape(vm.Name)
                                     + "\"} "
                                     + vm.NetworkTxBytesTotal
                             );
@@ -125,9 +125,9 @@ public static class PrometheusEndpoints
                         foreach (VmMetrics vm in vms)
                             sb.AppendLine(
                                 "vmmanager_vm_state{vm=\""
-                                    + vm.Name
+                                    + PrometheusText.Escape(vm.Name)
                                     + "\",state=\""
-                                    + vm.State
+                                    + PrometheusText.Escape(vm.State.ToString())
                                     + "\"} 1"
                             );
                     }
@@ -140,7 +140,7 @@ public static class PrometheusEndpoints
                         foreach (StorageMetrics s in storages)
                             sb.AppendLine(
                                 "vmmanager_storage_used_bytes{pool=\""
-                                    + s.Name
+                                    + PrometheusText.Escape(s.Name)
                                     + "\"} "
                                     + s.UsedBytes
                             );
@@ -150,7 +150,7 @@ public static class PrometheusEndpoints
                         foreach (StorageMetrics s in storages)
                             sb.AppendLine(
                                 "vmmanager_storage_total_bytes{pool=\""
-                                    + s.Name
+                                    + PrometheusText.Escape(s.Name)
                                     + "\"} "
                                     + s.TotalBytes
                             );
@@ -175,7 +175,7 @@ public static class PrometheusEndpoints
                     return Results.Text(sb.ToString(), "text/plain; version=0.0.4; charset=utf-8");
                 }
             )
-            .RequireAuthorization();
+            .RequireAuthorization(Permission.MonitoringView);
 
         return endpoints;
     }

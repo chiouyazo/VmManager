@@ -16,4 +16,9 @@ public class EnvironmentView
     public string? RdpTarget { get; set; }
 
     public string? TaskId { get; set; }
+
+    public string CreatedBy { get; set; } = "";
+    public string? Template { get; set; }
+    public List<string> ShellProfiles { get; set; } = [];
+    public DateTime? ReadyAt { get; set; }
 }

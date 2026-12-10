@@ -187,6 +187,7 @@ public class SnapshotsController : ControllerBase
         FeedConfiguration feed = targetFeed;
         IBackgroundTask task = _backgroundTaskManager.StartTask(
             "Pushing " + snapshot.Name + " to " + feed.Name,
+            User.Identity?.Name ?? "",
             async ctx =>
             {
                 ctx.ReportProgress(0, "Pushing to " + feed.Name);

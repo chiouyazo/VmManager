@@ -5,7 +5,7 @@ namespace VmManager.Contracts.Models;
 public static class VmNameValidator
 {
     private static readonly Regex ValidPattern = new Regex(
-        @"^[a-zA-Z0-9][a-zA-Z0-9\-\.]{0,62}$",
+        @"^[a-zA-Z0-9][a-zA-Z0-9\-\.]{0,62}\z",
         RegexOptions.Compiled
     );
 

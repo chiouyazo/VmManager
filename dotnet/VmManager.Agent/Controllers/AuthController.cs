@@ -12,10 +12,14 @@ public class AuthController : ControllerBase
 {
     private readonly UserService _userService;
 
-    public AuthController(UserService userService)
+    private readonly SettingsService _settings;
+
+    public AuthController(UserService userService, SettingsService settings)
     {
         ArgumentNullException.ThrowIfNull(userService);
+        ArgumentNullException.ThrowIfNull(settings);
         _userService = userService;
+        _settings = settings;
     }
 
     [HttpGet("me")]
@@ -41,6 +45,9 @@ public class AuthController : ControllerBase
                 IsAdmin = isAdmin,
                 Permissions = permissions,
                 MustChangePassword = mustChangePassword,
+                AuthType = User.Identity?.AuthenticationType ?? "",
+                TokenId = User.FindFirst(AuthSchemes.TokenIdClaim)?.Value,
+                CanSetOwner = User.HasClaim(AuthSchemes.CanSetOwnerClaim, "true"),
             }
         );
     }
@@ -51,8 +58,12 @@ public class AuthController : ControllerBase
     public IActionResult ChangeOwnPassword([FromBody] ChangePasswordRequest request)
     {
         string username = User.Identity?.Name ?? "";
-        if (string.IsNullOrWhiteSpace(request.NewPassword))
-            return BadRequest(new { error = "Password cannot be empty" });
+        string? passwordError = PasswordPolicy.Validate(
+            request.NewPassword,
+            _settings.Load().EffectiveSecurity
+        );
+        if (passwordError != null)
+            return BadRequest(new { error = passwordError });
 
         _userService.ChangePassword(username, request.NewPassword);
         return NoContent();

@@ -1,0 +1,143 @@
+<MudDialog>
+    <DialogContent>
+        <MudGrid>
+            <MudItem xs="12" sm="6">
+                <MudTextField @bind-Value="_id" Label="Id" Disabled="@(!IsNew)" Immediate="true"
+                              HelperText="Lower case letters, digits and '-'. Empty: derived from the name." />
+            </MudItem>
+            <MudItem xs="12" sm="6">
+                <MudTextField @bind-Value="_name" Label="Name" Required="true" />
+            </MudItem>
+            <MudItem xs="12" sm="6">
+                <MudSelect T="string" @bind-Value="_template" Label="Template" Clearable="true"
+                           HelperText="Proxmox template to clone. Leave empty to use an image.">
+                    @foreach (string name in TemplateNames)
+                    {
+                        <MudSelectItem Value="@name">@name</MudSelectItem>
+                    }
+                </MudSelect>
+            </MudItem>
+            <MudItem xs="6" sm="3">
+                <MudTextField @bind-Value="_image" Label="Image" Disabled="@(!string.IsNullOrEmpty(_template))" />
+            </MudItem>
+            <MudItem xs="6" sm="3">
+                <MudTextField @bind-Value="_version" Label="Version" Disabled="@(!string.IsNullOrEmpty(_template))" />
+            </MudItem>
+            <MudItem xs="6" sm="3">
+                <MudNumericField T="int" @bind-Value="_memoryMb" Label="Memory (MB)" Min="512" Step="512" />
+            </MudItem>
+            <MudItem xs="6" sm="3">
+                <MudNumericField T="int" @bind-Value="_cpuCount" Label="vCPUs" Min="1" Max="64" />
+            </MudItem>
+            <MudItem xs="6" sm="3">
+                <MudNumericField T="int" @bind-Value="_targetSize" Label="Target size" Min="0" Max="@PoolService.MaxTargetSize" />
+            </MudItem>
+            <MudItem xs="6" sm="3">
+                <MudNumericField T="int" @bind-Value="_maxSize" Label="Max size" Min="0"
+                                 HelperText="0 = target size" />
+            </MudItem>
+            <MudItem xs="12" sm="6">
+                <MudNumericField T="int" @bind-Value="_claimTtl" Label="TTL after claim (minutes)" Min="0"
+                                 HelperText="0 = agent default" />
+            </MudItem>
+            <MudItem xs="12">
+                <MudTextField @bind-Value="_labels" Label="Labels (key=value, comma separated)" />
+            </MudItem>
+            <MudItem xs="12">
+                <MudSelect T="string" MultiSelection="true" @bind-SelectedValues="_profiles" Label="Shell profiles">
+                    @foreach (string id in ProfileIds)
+                    {
+                        <MudSelectItem T="string" Value="@id">@id</MudSelectItem>
+                    }
+                </MudSelect>
+            </MudItem>
+            <MudItem xs="12">
+                <MudTextField @bind-Value="_warmup" Label="Warm-up script (PowerShell, optional)" Lines="4" />
+            </MudItem>
+            <MudItem xs="12">
+                <MudSwitch T="bool" @bind-Value="_enabled" Label="Enabled" Color="Color.Primary" />
+            </MudItem>
+        </MudGrid>
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="Cancel">Cancel</MudButton>
+        <MudButton Color="Color.Primary" Variant="Variant.Filled" OnClick="Submit">Save</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter]
+    private IMudDialogInstance MudDialog { get; set; } = default!;
+
+    [Parameter]
+    public PoolDefinition Pool { get; set; } = new PoolDefinition();
+
+    [Parameter]
+    public bool IsNew { get; set; }
+
+    [Parameter]
+    public List<string> TemplateNames { get; set; } = [];
+
+    [Parameter]
+    public List<string> ProfileIds { get; set; } = [];
+
+    private string _id = "";
+    private string _name = "";
+    private string _template = "";
+    private string _image = "";
+    private string _version = "";
+    private int _memoryMb;
+    private int _cpuCount;
+    private int _targetSize;
+    private int _maxSize;
+    private int _claimTtl;
+    private string _labels = "";
+    private IReadOnlyCollection<string> _profiles = [];
+    private string _warmup = "";
+    private bool _enabled = true;
+
+    protected override void OnInitialized()
+    {
+        _id = Pool.Id;
+        _name = Pool.Name;
+        _template = Pool.Template;
+        _image = Pool.Image;
+        _version = Pool.Version;
+        _memoryMb = Pool.MemoryMb;
+        _cpuCount = Pool.CpuCount;
+        _targetSize = Pool.TargetSize;
+        _maxSize = Pool.MaxSize;
+        _claimTtl = Pool.ClaimTtlMinutes;
+        _labels = LabelText.Format(Pool.Labels);
+        _profiles = Pool.ShellProfiles;
+        _warmup = Pool.WarmupScript;
+        _enabled = Pool.Enabled;
+    }
+
+    private void Cancel() => MudDialog.Cancel();
+
+    private void Submit()
+    {
+        PoolDefinition edited = new PoolDefinition
+        {
+            Id = _id.Trim(),
+            Name = _name.Trim(),
+            Template = _template ?? "",
+            Image = _image.Trim(),
+            Version = _version.Trim(),
+            MemoryMb = _memoryMb,
+            CpuCount = _cpuCount,
+            TargetSize = _targetSize,
+            MaxSize = _maxSize,
+            ClaimTtlMinutes = _claimTtl,
+            Labels = LabelText.Parse(_labels),
+            ShellProfiles = [.. _profiles],
+            WarmupScript = _warmup,
+            WarmupTimeoutSeconds = Pool.WarmupTimeoutSeconds,
+            FullClone = Pool.FullClone,
+            Networks = Pool.Networks,
+            Enabled = _enabled,
+        };
+        MudDialog.Close(DialogResult.Ok(edited));
+    }
+}

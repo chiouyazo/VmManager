@@ -2,11 +2,17 @@ namespace VmManager.Agent.Services;
 
 public class AppPaths : IAppPaths
 {
-    public string AppDataDir { get; } =
-        Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-            "VmManager"
-        );
+    public const string DataDirEnvironmentVariable = "VMMANAGER_DATA_DIR";
+
+    public static string DefaultDataDir =>
+        Environment.GetEnvironmentVariable(DataDirEnvironmentVariable) is { Length: > 0 } overridden
+            ? overridden
+            : Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+                "VmManager"
+            );
+
+    public string AppDataDir { get; } = DefaultDataDir;
 
     public string SettingsPath => Path.Combine(AppDataDir, "settings.json");
     public string ManagedVmsPath => Path.Combine(AppDataDir, "managed-vms.json");

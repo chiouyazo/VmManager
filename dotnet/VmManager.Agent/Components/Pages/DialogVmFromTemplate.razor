@@ -1,0 +1,62 @@
+<MudDialog>
+    <DialogContent>
+        <MudTextField @bind-Value="_name" Label="VM name" Required="true" Immediate="true" Class="mb-2" />
+        <MudStack Row="true" Spacing="2">
+            <MudNumericField T="int" @bind-Value="_memoryMb" Label="Memory (MB)" Min="512" Step="512" />
+            <MudNumericField T="int" @bind-Value="_cpuCount" Label="vCPUs" Min="1" Max="64" />
+            <MudNumericField T="int?" @bind-Value="_ttlMinutes" Label="TTL (minutes)" Min="1" />
+        </MudStack>
+        <MudCheckBox T="bool" @bind-Value="_fullClone" Label="Full clone (default: linked clone)" Class="mt-2" />
+        <MudCheckBox T="bool" @bind-Value="_start" Label="Start the VM after creating it" />
+        <MudTextField @bind-Value="_labels" Label="Labels (key=value, comma separated)" Class="mt-2" />
+        <MudTextField @bind-Value="_bridge" Label="Network bridge (optional)" Class="mt-2"
+                      HelperText="Empty uses the agent's default bridge." />
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="Cancel">Cancel</MudButton>
+        <MudButton Color="Color.Primary" Variant="Variant.Filled"
+                   Disabled="@string.IsNullOrWhiteSpace(_name)" OnClick="Submit">Create</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter]
+    private IMudDialogInstance MudDialog { get; set; } = default!;
+
+    [Parameter]
+    public VmTemplate Template { get; set; } = new VmTemplate();
+
+    private string _name = "";
+    private int _memoryMb;
+    private int _cpuCount;
+    private int? _ttlMinutes;
+    private bool _fullClone;
+    private bool _start;
+    private string _labels = "";
+    private string _bridge = "";
+
+    protected override void OnInitialized()
+    {
+        _memoryMb = Template.MemoryMb > 0 ? Template.MemoryMb : 4096;
+        _cpuCount = Template.CpuCount > 0 ? Template.CpuCount : 4;
+    }
+
+    private void Cancel() => MudDialog.Cancel();
+
+    private void Submit()
+    {
+        CreateVmFromTemplateRequest request = new CreateVmFromTemplateRequest
+        {
+            Name = _name.Trim(),
+            MemoryMb = _memoryMb,
+            CpuCount = _cpuCount,
+            TtlMinutes = _ttlMinutes,
+            FullClone = _fullClone ? true : null,
+            Start = _start,
+            Labels = LabelText.Parse(_labels),
+        };
+        if (!string.IsNullOrWhiteSpace(_bridge))
+            request.Networks = [new VmNetworkSpec { Bridge = _bridge.Trim() }];
+        MudDialog.Close(DialogResult.Ok(request));
+    }
+}

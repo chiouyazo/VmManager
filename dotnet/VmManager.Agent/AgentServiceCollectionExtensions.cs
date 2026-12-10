@@ -32,7 +32,12 @@ public static class AgentServiceCollectionExtensions
 
         if (string.Equals(backendOverride, "Fake", StringComparison.OrdinalIgnoreCase))
         {
-            services.AddSingleton<IVmBackend, FakeVmBackend>();
+            services.AddSingleton<FakeVmBackend>();
+            services.AddSingleton<IVmBackend>(sp => sp.GetRequiredService<FakeVmBackend>());
+            services.AddSingleton<INetworkService, FakeNetworkService>();
+            services.AddSingleton<IPreflightService, FakePreflightService>();
+            services.AddSingleton<ITemplateBackend, FakeTemplateBackend>();
+            services.AddSingleton<IGuestShell, FakeGuestShell>();
             services.AddSingleton<IVmIpResolver>(sp => new FakeIpResolver());
         }
         else if (string.Equals(backendOverride, "Proxmox", StringComparison.OrdinalIgnoreCase))
@@ -54,14 +59,18 @@ public static class AgentServiceCollectionExtensions
             services.AddSingleton<ProxmoxIpResolver>();
             services.AddSingleton<IVmIpResolver>(sp => sp.GetRequiredService<ProxmoxIpResolver>());
             services.AddSingleton<ProxmoxTemplateRegistry>();
+            services.AddSingleton<IGuestShell, WinRmGuestShell>();
+            services.AddSingleton<IGuestShell, QemuGuestAgentShell>();
         }
         else if (OperatingSystem.IsWindows())
         {
+            services.AddSingleton<IGuestShell, WinRmGuestShell>();
             services.AddSingleton<VmIpResolver>();
             services.AddSingleton<IVmIpResolver>(sp => sp.GetRequiredService<VmIpResolver>());
         }
         else if (OperatingSystem.IsLinux())
         {
+            services.AddSingleton<IGuestShell, WinRmGuestShell>();
             services.AddSingleton<KvmIpResolver>();
             services.AddSingleton<IVmIpResolver>(sp => sp.GetRequiredService<KvmIpResolver>());
         }
@@ -91,11 +100,14 @@ public static class AgentServiceCollectionExtensions
         services.AddSingleton<EnvironmentService>();
         services.AddHostedService<ExpiredEnvironmentCleanupService>();
 
+        services.AddFeatureServices();
+
         services.AddSingleton<AlertStore>();
         services.AddSingleton<AlertNotifier>();
         services.AddSingleton<MetricsCache>();
         services.AddSingleton<VmStopTracker>();
         services.AddSingleton<LoginAttemptTracker>();
+        services.AddSingleton<LoginThrottle>();
         services.AddSingleton<MonitoringService>();
         services.AddHostedService<MonitoringService>(sp =>
             sp.GetRequiredService<MonitoringService>()

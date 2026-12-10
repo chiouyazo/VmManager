@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.RegularExpressions;
 using Microsoft.Extensions.Logging;
+using VmManager.Backends.Shared;
 
 namespace VmManager.Backends.HyperV;
 
@@ -29,6 +30,7 @@ public class HyperVImportService
         bool skipDefaultNetwork = false
     )
     {
+        extractedFolder = ExtractedFolderGuard.Require(extractedFolder, localVmPath);
         _logger.LogInformation(
             "Importing VM {VmName} from {Folder} (Memory={MemoryMb}MB, CPU={CpuCount})",
             vmName ?? "auto",

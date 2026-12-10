@@ -57,19 +57,37 @@ else
                                 <MudMenuItem Icon="@Icons.Material.Filled.ContentCopy" OnClick="() => ShowConnect(env)">
                                     Connection info
                                 </MudMenuItem>
-                                <MudMenuItem Icon="@Icons.Material.Filled.Schedule" OnClick="() => Extend(env, 60)">
-                                    Extend +1h
-                                </MudMenuItem>
-                                <MudMenuItem Icon="@Icons.Material.Filled.Schedule" OnClick="() => Extend(env, 1440)">
-                                    Extend +1 day
-                                </MudMenuItem>
+                                @if (CanManage(env))
+                                {
+                                    <MudMenuItem Icon="@Icons.Material.Filled.Schedule" OnClick="() => Extend(env, 60)">
+                                        Extend +1h
+                                    </MudMenuItem>
+                                    <MudMenuItem Icon="@Icons.Material.Filled.Schedule" OnClick="() => Extend(env, 1440)">
+                                        Extend +1 day
+                                    </MudMenuItem>
+                                    @if (env.Status is EnvironmentStatus.Ready or EnvironmentStatus.Expiring or EnvironmentStatus.Failed)
+                                    {
+                                        <MudMenuItem Icon="@Icons.Material.Filled.RestartAlt" OnClick="() => Reset(env)">
+                                            Reset to ready snapshot
+                                        </MudMenuItem>
+                                    }
+                                    @if (env.Status == EnvironmentStatus.Failed)
+                                    {
+                                        <MudMenuItem Icon="@Icons.Material.Filled.PlayArrow" OnClick="() => Resume(env)">
+                                            Retry provisioning
+                                        </MudMenuItem>
+                                    }
+                                }
                                 <MudMenuItem Icon="@Icons.Material.Filled.Description" OnClick="() => ShowLog(env)">
                                     View provision log
                                 </MudMenuItem>
-                                <MudMenuItem Icon="@Icons.Material.Filled.Delete" IconColor="Color.Error"
-                                             OnClick="() => Destroy(env)">
-                                    Destroy
-                                </MudMenuItem>
+                                @if (CanManage(env))
+                                {
+                                    <MudMenuItem Icon="@Icons.Material.Filled.Delete" IconColor="Color.Error"
+                                                 OnClick="() => Destroy(env)">
+                                        Destroy
+                                    </MudMenuItem>
+                                }
                             </MudMenu>
                         </CardHeaderActions>
                     </MudCardHeader>
@@ -107,7 +125,31 @@ else
 
 @code {
     private List<EnvironmentView> _envs = new List<EnvironmentView>();
+    private ClaimsPrincipal _user = new ClaimsPrincipal();
     private bool _loading = true;
+
+    private bool CanManage(EnvironmentView env) =>
+        _user.IsInRole("Admin")
+        || string.Equals(env.Owner, _user.Identity?.Name, StringComparison.OrdinalIgnoreCase)
+        || string.Equals(env.CreatedBy, _user.Identity?.Name, StringComparison.OrdinalIgnoreCase);
+
+    private async Task Reset(EnvironmentView env)
+    {
+        ProvisionOutcome outcome = await Environments.ResetAsync(env.Key);
+        Snackbar.Add(
+            outcome.Status == ProvisionStatus.Accepted ? $"Resetting '{env.Key}'..." : outcome.Message ?? outcome.Status.ToString(),
+            outcome.Status == ProvisionStatus.Accepted ? Severity.Info : Severity.Warning);
+        await Load();
+    }
+
+    private async Task Resume(EnvironmentView env)
+    {
+        ProvisionOutcome outcome = await Environments.ResumeAsync(env.Key);
+        Snackbar.Add(
+            outcome.Status == ProvisionStatus.Accepted ? $"Resuming '{env.Key}'..." : outcome.Message ?? outcome.Status.ToString(),
+            outcome.Status == ProvisionStatus.Accepted ? Severity.Info : Severity.Warning);
+        await Load();
+    }
 
     protected override async Task OnInitializedAsync()
     {
@@ -120,7 +162,8 @@ else
     private async Task Load()
     {
         _loading = true;
-        _envs = await Environments.ListAsync();
+        _user = (await AuthState.GetAuthenticationStateAsync()).User;
+        _envs = await Environments.ListAsync(_user);
         _loading = false;
     }
 
@@ -130,8 +173,7 @@ else
         DialogResult? result = await dialog.Result;
         if (result is { Canceled: false, Data: EnvironmentProvisionRequest request })
         {
-            string caller = AuthState.CurrentUsername ?? "admin";
-            ProvisionOutcome outcome = await Environments.ProvisionAsync(request, caller);
+            ProvisionOutcome outcome = await Environments.ProvisionAsync(request, _user);
             if (outcome.Status == ProvisionStatus.Accepted)
                 Snackbar.Add($"Provisioning '{outcome.Key}'...", Severity.Info);
             else
@@ -142,6 +184,11 @@ else
 
     private async Task Extend(EnvironmentView env, int minutes)
     {
+        if (Environments.Check(env.Key, _user, true, out _) != EnvironmentAccess.Allowed)
+        {
+            Snackbar.Add("You cannot change this environment.", Severity.Warning);
+            return;
+        }
         DateTime? expires = Environments.Extend(env.Key, minutes);
         if (expires != null)
             Snackbar.Add($"'{env.Key}' now expires {expires:u}", Severity.Success);
@@ -154,6 +201,11 @@ else
             "The VM, shares and credentials will be removed. This cannot be undone.");
         if (!ok)
             return;
+        if (Environments.Check(env.Key, _user, true, out _) != EnvironmentAccess.Allowed)
+        {
+            Snackbar.Add("You cannot change this environment.", Severity.Warning);
+            return;
+        }
         await Environments.DeleteAsync(env.Key);
         Snackbar.Add($"Destroyed '{env.Key}'", Severity.Success);
         await Load();
@@ -198,6 +250,7 @@ else
     {
         EnvironmentStatus.Ready => Color.Success,
         EnvironmentStatus.Provisioning => Color.Info,
+        EnvironmentStatus.Resetting => Color.Info,
         EnvironmentStatus.Expiring => Color.Warning,
         EnvironmentStatus.Failed => Color.Error,
         _ => Color.Default,

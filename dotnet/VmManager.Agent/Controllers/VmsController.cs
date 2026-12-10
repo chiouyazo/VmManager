@@ -26,6 +26,9 @@ public class VmsController : ControllerBase
     private readonly UserService _userService;
     private readonly VmStopTracker _vmStopTracker;
     private readonly ILogger<VmsController> _logger;
+    private readonly VmQueryService _vmQuery;
+    private readonly VmMetadataStore _metadata;
+    private readonly VmEventPublisher _events;
 
     public VmsController(
         IVmBackend backend,
@@ -42,6 +45,9 @@ public class VmsController : ControllerBase
         EmailService emailService,
         UserService userService,
         VmStopTracker vmStopTracker,
+        VmQueryService vmQuery,
+        VmMetadataStore metadata,
+        VmEventPublisher events,
         ILogger<VmsController> logger
     )
     {
@@ -59,6 +65,9 @@ public class VmsController : ControllerBase
         ArgumentNullException.ThrowIfNull(emailService);
         ArgumentNullException.ThrowIfNull(userService);
         ArgumentNullException.ThrowIfNull(vmStopTracker);
+        ArgumentNullException.ThrowIfNull(vmQuery);
+        ArgumentNullException.ThrowIfNull(metadata);
+        ArgumentNullException.ThrowIfNull(events);
         ArgumentNullException.ThrowIfNull(logger);
         _backend = backend;
         _networkService = networkService;
@@ -74,67 +83,36 @@ public class VmsController : ControllerBase
         _emailService = emailService;
         _userService = userService;
         _vmStopTracker = vmStopTracker;
+        _vmQuery = vmQuery;
+        _metadata = metadata;
+        _events = events;
         _logger = logger;
     }
 
+    /// <summary>
+    /// Lists the VMs the caller may see. Filters: <c>label</c> (repeatable, <c>key=value</c> or just
+    /// <c>key</c>, all must match), <c>owner</c>, <c>state</c>, <c>name</c> (substring).
+    /// </summary>
     [HttpGet]
     [ProducesResponseType(typeof(List<VmInstance>), 200)]
-    public async Task<IActionResult> ListVms()
+    public async Task<IActionResult> ListVms(
+        [FromQuery] string[]? label = null,
+        [FromQuery] string? owner = null,
+        [FromQuery] string? state = null,
+        [FromQuery] string? name = null
+    )
     {
-        List<VmInstance> allVms = [];
-
-        try
-        {
-            List<VmInstance> vms = await _backend.GetVmsAsync();
-            allVms.AddRange(vms);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Failed to load VMs");
-        }
-
-        Dictionary<string, VmOrigin?> managedVms = _vmTrackingService.LoadAll();
-        Dictionary<string, string> notes = _vmTrackingService.LoadNotes();
-
-        foreach (VmInstance vm in allVms)
-        {
-            if (notes.TryGetValue(vm.Name, out string? note))
-                vm.Notes = note;
-            vm.IsManaged = managedVms.ContainsKey(vm.Name);
-            if (managedVms.TryGetValue(vm.Name, out VmOrigin? vmOrigin))
-                vm.Origin = vmOrigin;
-
-            vm.Owner = _ownershipService.GetOwner(vm.Name);
-            List<VmShareEntry> shares = _sharingService.GetSharesForVm(vm.Name);
-            vm.SharedWith = shares.Select(s => s.SharedWithUsername).ToList();
-
-            string currentUsername = User.Identity?.Name ?? "";
-            if (
-                User.IsInRole("Admin")
-                || string.Equals(vm.Owner, currentUsername, StringComparison.OrdinalIgnoreCase)
-            )
+        List<VmInstance> vms = await _vmQuery.QueryAsync(
+            User,
+            new VmQuery
             {
-                vm.EffectivePermissions = Permission.All;
+                Labels = [.. label ?? []],
+                Owner = owner,
+                State = state,
+                Name = name,
             }
-            else
-            {
-                VmShareEntry? myShare = shares.FirstOrDefault(s =>
-                    string.Equals(
-                        s.SharedWithUsername,
-                        currentUsername,
-                        StringComparison.OrdinalIgnoreCase
-                    )
-                );
-                if (myShare != null)
-                    vm.EffectivePermissions = myShare.GrantedPermissions;
-            }
-        }
-
-        List<VmInstance> filtered = allVms
-            .Where(vm => _authorizationService.CanViewVm(User, vm.Name))
-            .ToList();
-
-        return Ok(filtered);
+        );
+        return Ok(vms);
     }
 
     [HttpPost("{name}/start")]
@@ -169,6 +147,7 @@ public class VmsController : ControllerBase
         try
         {
             await _backend.StartVmAsync(name);
+            _events.VmState(name, "Running");
             RunPostStartupScriptInBackground(name);
             return NoContent();
         }
@@ -189,6 +168,7 @@ public class VmsController : ControllerBase
         _logger.LogInformation("Stopping VM {VmName}", name);
         _vmStopTracker.RecordStop(name);
         await _backend.StopVmAsync(name);
+        _events.VmState(name, "Off");
         return NoContent();
     }
 
@@ -196,6 +176,9 @@ public class VmsController : ControllerBase
     [ProducesResponseType(typeof(object), 200)]
     public async Task<IActionResult> IsRdpReady(string name)
     {
+        if (!_authorizationService.CanViewVm(User, name))
+            return NotFound();
+
         string? ip = await _ipResolver.ResolveIpAsync(name);
         if (ip == null)
             return Ok(new { ready = false });
@@ -234,6 +217,8 @@ public class VmsController : ControllerBase
         _vmTrackingService.RemoveNote(name);
         _ownershipService.RemoveOwner(name);
         _sharingService.RemoveAllSharesForVm(name);
+        _metadata.Remove(name);
+        _events.VmDeleted(name, vmOwner);
 
         if (!string.Equals(vmOwner, currentUser, StringComparison.OrdinalIgnoreCase))
             _ = SendVmDeletedEmailAsync(vmOwner, name, currentUser);
@@ -293,6 +278,7 @@ public class VmsController : ControllerBase
 
         _ownershipService.RenameVm(name, request.NewName);
         _sharingService.RenameVm(name, request.NewName);
+        _metadata.Rename(name, request.NewName);
 
         return NoContent();
     }
@@ -354,6 +340,7 @@ public class VmsController : ControllerBase
 
         IBackgroundTask task = _backgroundTaskManager.StartTask(
             "Applying locale to " + name,
+            User.Identity?.Name ?? "",
             async ctx =>
             {
                 ctx.ReportProgress(-1, "Booting VM and connecting...");
@@ -563,7 +550,7 @@ public class VmsController : ControllerBase
             string body =
                 $@"
 <h2>VM Deleted</h2>
-<p>Your VM <b>{vmName}</b> has been deleted by <b>{deletedBy}</b>.</p>";
+<p>Your VM <b>{PublicUrl.Encode(vmName)}</b> has been deleted by <b>{PublicUrl.Encode(deletedBy)}</b>.</p>";
 
             await _emailService.SendAsync(email, "VM Deleted: " + vmName, body);
         }

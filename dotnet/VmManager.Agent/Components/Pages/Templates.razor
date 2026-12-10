@@ -1,0 +1,149 @@
+@page "/templates"
+@using System.Security.Claims
+@attribute [Authorize]
+@inject TemplateService TemplateSvc
+@inject BasicAuthStateProvider AuthState
+@inject AuthorizationService AuthService
+@inject IVmBackend VmBackend
+@inject IDialogService DialogService
+@inject ISnackbar Snackbar
+
+<MudStack Row="true" AlignItems="AlignItems.Center" Class="mb-4">
+    <MudText Typo="Typo.h5" Class="py-2">VM Templates</MudText>
+    <MudSpacer />
+    @if (_canManage)
+    {
+        <MudButton Variant="Variant.Filled" Color="Color.Primary"
+                   StartIcon="@Icons.Material.Filled.Add" OnClick="ShowCreateTemplate"
+                   Disabled="@(!TemplateSvc.IsSupported)">
+            Template from VM
+        </MudButton>
+    }
+    <MudIconButton Icon="@Icons.Material.Filled.Refresh" OnClick="Load" />
+</MudStack>
+
+@if (!TemplateSvc.IsSupported)
+{
+    <MudAlert Severity="Severity.Warning" Class="mb-4">Templates are only supported on the Proxmox backend.</MudAlert>
+}
+else if (_templates.Count == 0)
+{
+    <div class="empty-state">
+        <MudIcon Icon="@Icons.Material.Filled.Dashboard" />
+        <MudText Typo="Typo.h6" Color="Color.Secondary">No templates</MudText>
+        <MudText Typo="Typo.body2" Color="Color.Secondary">Create one from an existing VM.</MudText>
+    </div>
+}
+else
+{
+    <MudGrid>
+        @foreach (VmTemplate template in _templates)
+        {
+            <MudItem xs="12" md="6">
+                <MudCard Elevation="2">
+                    <MudCardHeader>
+                        <MudStack Spacing="0">
+                            <MudText Typo="Typo.body1" Style="font-weight: 600;">@template.Name</MudText>
+                            <MudText Typo="Typo.caption" Color="Color.Secondary">
+                                @(string.IsNullOrWhiteSpace(template.Description) ? "From " + template.SourceVmName : template.Description)
+                                | by @template.CreatedBy @template.CreatedAt.ToLocalTime().ToString("yyyy-MM-dd")
+                            </MudText>
+                            <MudText Typo="Typo.caption" Color="Color.Secondary">
+                                VMID @template.TemplateVmId | @template.MemoryMb MB | @template.CpuCount vCPU
+                            </MudText>
+                        </MudStack>
+                        <MudSpacer />
+                        <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary"
+                                   OnClick="() => CreateVm(template)" Disabled="@(!_canCreate)">Create VM</MudButton>
+                        @if (_canManage)
+                        {
+                            <MudIconButton Icon="@Icons.Material.Filled.Delete" Size="Size.Small" Color="Color.Error"
+                                           Class="ml-1" OnClick="() => Delete(template)" />
+                        }
+                    </MudCardHeader>
+                </MudCard>
+            </MudItem>
+        }
+    </MudGrid>
+}
+
+@code {
+    private List<VmTemplate> _templates = new List<VmTemplate>();
+    private ClaimsPrincipal _user = new ClaimsPrincipal();
+    private bool _canManage;
+    private bool _canCreate;
+
+    protected override async Task OnInitializedAsync()
+    {
+        _user = (await AuthState.GetAuthenticationStateAsync()).User;
+        _canManage = AuthService.HasPermission(_user, Permission.TemplateManage);
+        _canCreate = AuthService.HasPermission(_user, Permission.VmCreate);
+        Load();
+    }
+
+    private void Load() => _templates = TemplateSvc.List();
+
+    private async Task ShowCreateTemplate()
+    {
+        List<VmInstance> vms = (await VmBackend.GetVmsAsync())
+            .Where(v => AuthService.IsOwnerOrAdmin(_user, v.Name))
+            .ToList();
+        DialogParameters<DialogTemplateFromVm> parameters = new DialogParameters<DialogTemplateFromVm>
+        {
+            { x => x.VmNames, vms.Select(v => v.Name).OrderBy(n => n).ToList() },
+        };
+        IDialogReference dialog = await DialogService.ShowAsync<DialogTemplateFromVm>("Template from VM", parameters);
+        DialogResult? result = await dialog.Result;
+        if (result is not { Canceled: false, Data: CreateTemplateRequest request })
+            return;
+
+        try
+        {
+            TemplateSvc.CreateTemplate(request, _user);
+            Snackbar.Add($"Creating template '{request.Name}' in the background...", Severity.Info);
+        }
+        catch (TemplateException ex)
+        {
+            Snackbar.Add(ex.Message, Severity.Warning);
+        }
+    }
+
+    private async Task CreateVm(VmTemplate template)
+    {
+        DialogParameters<DialogVmFromTemplate> parameters = new DialogParameters<DialogVmFromTemplate>
+        {
+            { x => x.Template, template },
+        };
+        IDialogReference dialog = await DialogService.ShowAsync<DialogVmFromTemplate>($"Create VM from {template.Name}", parameters);
+        DialogResult? result = await dialog.Result;
+        if (result is not { Canceled: false, Data: CreateVmFromTemplateRequest request })
+            return;
+
+        try
+        {
+            await TemplateSvc.CreateVmAsync(template.Name, request, _user);
+            Snackbar.Add($"Creating VM '{request.Name}' in the background...", Severity.Info);
+        }
+        catch (TemplateException ex)
+        {
+            Snackbar.Add(ex.Message, Severity.Warning);
+        }
+    }
+
+    private async Task Delete(VmTemplate template)
+    {
+        DialogParameters<DialogConfirm> parameters = new DialogParameters<DialogConfirm>
+        {
+            { x => x.Message, $"Delete template '{template.Name}'? It can no longer be used to create VMs." },
+            { x => x.ConfirmText, "Delete" },
+        };
+        IDialogReference dialog = await DialogService.ShowAsync<DialogConfirm>("Delete template", parameters);
+        DialogResult? result = await dialog.Result;
+        if (result?.Canceled ?? true)
+            return;
+
+        await TemplateSvc.DeleteAsync(template.Name, _user, CancellationToken.None);
+        Snackbar.Add("Template deleted", Severity.Success);
+        Load();
+    }
+}

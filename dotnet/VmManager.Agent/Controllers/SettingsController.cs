@@ -10,6 +10,8 @@ namespace VmManager.Agent.Controllers;
 [Authorize]
 public class SettingsController : ControllerBase
 {
+    private const string SecretPlaceholder = "********";
+
     private readonly SettingsService _settingsService;
     private readonly IEnumerable<ICatalogAdapter> _catalogAdapters;
     private readonly AuthorizationService _authorizationService;
@@ -54,55 +56,40 @@ public class SettingsController : ControllerBase
             settings.Proxmox.ApiTokenSecret = string.IsNullOrEmpty(settings.Proxmox.ApiTokenSecret)
                 ? ""
                 : "********";
+        foreach (FeedConfiguration feed in settings.Feeds)
+            feed.Password = string.IsNullOrEmpty(feed.Password) ? feed.Password : SecretPlaceholder;
         return Ok(settings);
     }
 
     [HttpPut]
     [ProducesResponseType(204)]
+    [ProducesResponseType(400)]
     [ProducesResponseType(403)]
     public IActionResult SaveSettings([FromBody] AppSettings settings)
     {
         AppSettings current = _settingsService.Load();
+        SettingsAccessPolicy.RestoreSecrets(current, settings);
+        settings.Security ??= current.Security;
 
-        bool feedsChanged = !FeedsEqual(current.Feeds, settings.Feeds);
-        bool scriptsChanged =
-            current.PostCreationScript != settings.PostCreationScript
-            || current.PostStartupScript != settings.PostStartupScript;
-        bool defaultsChanged =
-            current.DefaultMemoryMb != settings.DefaultMemoryMb
-            || current.DefaultCpuCount != settings.DefaultCpuCount
-            || current.DefaultVmUsername != settings.DefaultVmUsername
-            || current.DefaultVmPassword != settings.DefaultVmPassword
-            || current.DefaultLocale != settings.DefaultLocale
-            || current.DefaultKeyboardLayout != settings.DefaultKeyboardLayout
-            || current.DefaultTimezone != settings.DefaultTimezone
-            || current.ApplyLocaleOnCreate != settings.ApplyLocaleOnCreate
-            || current.RenameComputerToVmName != settings.RenameComputerToVmName
-            || current.LocalVmPath != settings.LocalVmPath
-            || current.AutoCleanupUnusedNetworks != settings.AutoCleanupUnusedNetworks;
+        string? denied = SettingsAccessPolicy.CheckChange(
+            User,
+            _authorizationService,
+            current,
+            settings
+        );
+        if (denied != null)
+        {
+            _logger.LogWarning(
+                "Settings change rejected for {User}: {Reason}",
+                User.Identity?.Name,
+                denied
+            );
+            return Forbid();
+        }
 
-        if (
-            feedsChanged
-            && !_authorizationService.HasPermission(User, Permission.SettingsManageFeeds)
-        )
-            return Forbid();
-        if (
-            scriptsChanged
-            && !_authorizationService.HasPermission(User, Permission.SettingsEditScripts)
-        )
-            return Forbid();
-        if (
-            defaultsChanged
-            && !_authorizationService.HasPermission(User, Permission.SettingsEditVmDefaults)
-        )
-            return Forbid();
-
-        if (settings.DefaultVmPassword == "********")
-            settings.DefaultVmPassword = current.DefaultVmPassword;
-        if (settings.SmtpPassword == "********")
-            settings.SmtpPassword = current.SmtpPassword;
-        if (settings.Proxmox != null && settings.Proxmox.ApiTokenSecret == "********")
-            settings.Proxmox.ApiTokenSecret = current.Proxmox?.ApiTokenSecret ?? "";
+        string? securityError = SettingsAccessPolicy.ValidateSecurity(settings.Security);
+        if (securityError != null)
+            return BadRequest(new { error = securityError });
 
         _logger.LogInformation("Saving settings");
         _settingsService.Save(settings);
@@ -146,10 +133,12 @@ public class SettingsController : ControllerBase
     }
 
     [HttpPost("test-email")]
-    [Authorize(Policy = Permission.SettingsEditScripts)]
+    [Authorize(Roles = "Admin")]
     [ProducesResponseType(typeof(EmailTestResult), 200)]
     public async Task<IActionResult> TestEmail([FromBody] TestEmailRequest request)
     {
+        if (!EmailValidator.IsValid(request.ToAddress))
+            return BadRequest(new { error = "ToAddress is not a valid email address." });
         EmailTestResult result = await _emailService.TestAsync(
             request.ToAddress,
             request.SmtpHost,
@@ -169,25 +158,5 @@ public class SettingsController : ControllerBase
         string username = User.Identity?.Name ?? "admin";
         QuotaUsage usage = await _quotaService.GetUsageAsync(username);
         return Ok(usage);
-    }
-
-    private static bool FeedsEqual(List<FeedConfiguration> a, List<FeedConfiguration> b)
-    {
-        if (a.Count != b.Count)
-            return false;
-        for (int i = 0; i < a.Count; i++)
-        {
-            if (
-                a[i].Id != b[i].Id
-                || a[i].Name != b[i].Name
-                || a[i].Url != b[i].Url
-                || a[i].Repository != b[i].Repository
-                || a[i].Username != b[i].Username
-                || a[i].Password != b[i].Password
-                || a[i].Type != b[i].Type
-            )
-                return false;
-        }
-        return true;
     }
 }

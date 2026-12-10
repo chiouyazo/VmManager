@@ -21,6 +21,7 @@
 @inject IJSRuntime JS
 @inject IBackgroundTaskManager TaskManager
 @inject IServiceProvider ServiceProvider
+@inject VmQueryService VmQuery
 
 <MudStack Row="true" AlignItems="AlignItems.Stretch" Class="mb-4">
     <MudText Typo="Typo.h5" Class="py-2">My VMs</MudText>
@@ -28,6 +29,10 @@
                   Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Filled.Search"
                   Variant="Variant.Outlined" Dense="true" Margin="Margin.Dense"
                   Immediate="true" DebounceInterval="300" Class="mt-0" Style="max-width: 220px;" />
+    <MudTextField @bind-Value="_labelFilter" Placeholder="Label filter (key=value)"
+                  Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Filled.Label"
+                  Variant="Variant.Outlined" Dense="true" Margin="Margin.Dense"
+                  Immediate="true" DebounceInterval="300" Class="mt-0" Style="max-width: 240px;" />
     <MudIconButton Icon="@Icons.Material.Filled.Refresh" OnClick="LoadVms" />
 </MudStack>
 
@@ -58,6 +63,14 @@ else
                                  Variant="Variant.Filled">
                             @vm.State
                         </MudChip>
+                        @foreach (KeyValuePair<string, string> label in vm.Labels.Where(l => !VmLabels.IsSystem(l.Key)).Take(3))
+                        {
+                            <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Class="mr-1">@(label.Value.Length == 0 ? label.Key : label.Key + "=" + label.Value)</MudChip>
+                        }
+                        @if (vm.ExpiresAt != null)
+                        {
+                            <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Warning" Class="mr-1">expires @vm.ExpiresAt.Value.ToLocalTime().ToString("MM-dd HH:mm")</MudChip>
+                        }
                         @if (vm.State == "Running" && _reachability.TryGetValue(vm.Name, out bool reachable))
                         {
                             <MudChip T="string" Size="Size.Small" Class="mr-2"
@@ -93,6 +106,19 @@ else
                                 <MudMenuItem Icon="@Icons.Material.Filled.Key" OnClick="() => SetVmCredentials(vm)">VM Credentials</MudMenuItem>
                             }
                             <MudMenuItem Icon="@Icons.Material.Filled.Login" OnClick="() => SetMyLogin(vm)">My Login</MudMenuItem>
+                            @if (IsOwnerOrAdmin(vm))
+                            {
+                                <MudMenuItem Icon="@Icons.Material.Filled.Label" OnClick="() => EditMetadata(vm)">Labels, TTL and endpoints</MudMenuItem>
+                            }
+                            <MudMenuItem Icon="@Icons.Material.Filled.Lan" OnClick="() => ShowNetwork(vm)">Network and ports</MudMenuItem>
+                            @if (CanDo(vm, Permission.RdpConnect))
+                            {
+                                <MudMenuItem Icon="@Icons.Material.Filled.Apps" OnClick="() => ShowRdpFile(vm)">RDP file and profiles</MudMenuItem>
+                            }
+                            @if (CanDo(vm, Permission.VmExec) || CanDo(vm, Permission.VmFiles))
+                            {
+                                <MudMenuItem Icon="@Icons.Material.Filled.Terminal" OnClick="() => OpenConsole(vm)">Guest console</MudMenuItem>
+                            }
                             @if (_canManageTemplates && VmBackend is ProxmoxService)
                             {
                                 <MudMenuItem Icon="@Icons.Material.Filled.Dashboard" OnClick="() => MakeTemplate(vm)">Make Template</MudMenuItem>
@@ -216,6 +242,7 @@ else
     private ClaimsPrincipal _user = new ClaimsPrincipal();
     private string _domainSuffix = "";
     private string _searchQuery = "";
+    private string _labelFilter = "";
     private string _stateFilter = "All";
     private string? _expandedVm;
     private bool _loading = true;
@@ -239,6 +266,12 @@ else
 
             if (!string.IsNullOrWhiteSpace(_searchQuery))
                 result = result.Where(v => v.Name.Contains(_searchQuery, StringComparison.OrdinalIgnoreCase));
+
+            if (!string.IsNullOrWhiteSpace(_labelFilter))
+            {
+                VmLabelFilter labelFilter = VmLabelFilter.Parse([_labelFilter]);
+                result = result.Where(v => labelFilter.Matches(v.Labels));
+            }
 
             return result.ToList();
         }
@@ -264,8 +297,7 @@ else
     {
         _loading = true;
         _user = (await AuthState.GetAuthenticationStateAsync()).User;
-        List<VmInstance> vmInstances = await VmBackend.GetVmsAsync();
-        _vms = vmInstances.Where(vm => AuthService.CanViewVm(_user, vm.Name)).ToList();
+        _vms = await VmQuery.QueryAsync(_user);
         _loading = false;
     }
 
@@ -438,6 +470,47 @@ else
             { x => x.OwnerUsername, owner },
         };
         await DialogService.ShowAsync<DialogShareVm>("Share " + vm.Name, parameters);
+    }
+
+    private async Task EditMetadata(VmInstance vm)
+    {
+        DialogParameters<DialogEditVmMetadata> parameters = new DialogParameters<DialogEditVmMetadata>
+        {
+            { x => x.VmName, vm.Name },
+        };
+        IDialogReference dialog = await DialogService.ShowAsync<DialogEditVmMetadata>("Labels, TTL and endpoints: " + vm.Name, parameters);
+        DialogResult? result = await dialog.Result;
+        if (!(result?.Canceled ?? true))
+            await LoadVms();
+    }
+
+    private async Task ShowNetwork(VmInstance vm)
+    {
+        DialogParameters<DialogVmNetwork> parameters = new DialogParameters<DialogVmNetwork>
+        {
+            { x => x.VmName, vm.Name },
+        };
+        await DialogService.ShowAsync<DialogVmNetwork>("Network: " + vm.Name, parameters);
+    }
+
+    private async Task ShowRdpFile(VmInstance vm)
+    {
+        DialogParameters<DialogRdpFile> parameters = new DialogParameters<DialogRdpFile>
+        {
+            { x => x.VmName, vm.Name },
+        };
+        await DialogService.ShowAsync<DialogRdpFile>("RDP file: " + vm.Name, parameters);
+    }
+
+    private async Task OpenConsole(VmInstance vm)
+    {
+        DialogParameters<DialogGuestConsole> parameters = new DialogParameters<DialogGuestConsole>
+        {
+            { x => x.VmName, vm.Name },
+            { x => x.AllowSystem, IsOwnerOrAdmin(vm) },
+        };
+        await DialogService.ShowAsync<DialogGuestConsole>("Guest console: " + vm.Name, parameters,
+            new DialogOptions { MaxWidth = MaxWidth.Large, FullWidth = true });
     }
 
     private async Task MakeTemplate(VmInstance vm)

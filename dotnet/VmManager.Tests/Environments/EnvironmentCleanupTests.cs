@@ -1,6 +1,12 @@
 using FluentAssertions;
 using Microsoft.Extensions.Logging.Abstractions;
+using VmManager.Agent.Features.Environments;
+using VmManager.Agent.Features.Events;
+using VmManager.Agent.Features.Guest;
+using VmManager.Agent.Features.Network;
+using VmManager.Agent.Features.Templates;
 using VmManager.Agent.Services;
+using VmManager.Agent.Services.Monitoring;
 using VmManager.Catalog.Shared;
 using VmManager.Contracts.Models;
 using Xunit;
@@ -33,7 +39,10 @@ public class EnvironmentCleanupTests : IDisposable
             email,
             NullLogger<EnvironmentAccessService>.Instance
         );
-        EnvironmentProvisioner provisioner = new(NullLogger<EnvironmentProvisioner>.Instance);
+        EnvironmentProvisioner provisioner = new(
+            NullLogger<EnvironmentProvisioner>.Instance,
+            new GuestShellSelector([new FakeGuestShell()])
+        );
         QuotaService quota = new(
             users,
             ownership,
@@ -41,6 +50,45 @@ public class EnvironmentCleanupTests : IDisposable
             email,
             backend,
             NullLogger<QuotaService>.Instance
+        );
+        AuthorizationService authorization = new(ownership, sharing);
+        EventBus bus = new(TimeProvider.System);
+        VmEventPublisher events = new(bus, ownership);
+        VmMetadataStore metadataStore = new(_paths, NullLogger<VmMetadataStore>.Instance);
+        VmMetadataService vmMetadata = new(
+            metadataStore,
+            ownership,
+            events,
+            settings,
+            TimeProvider.System
+        );
+        VmDeletionService deletion = new(
+            backend,
+            new FakeNetworkService(),
+            vmTracking,
+            new NetworkTrackingService(_paths, NullLogger<NetworkTrackingService>.Instance),
+            settings,
+            ownership,
+            sharing,
+            new VmCredentialStore(_paths, NullLogger<VmCredentialStore>.Instance),
+            metadataStore,
+            new VmStopTracker(),
+            events,
+            NullLogger<VmDeletionService>.Instance
+        );
+        TemplateService templates = new(
+            new FakeTemplateBackend(backend),
+            new VmTemplateStore(_paths, NullLogger<VmTemplateStore>.Instance),
+            tasks,
+            settings,
+            vmTracking,
+            ownership,
+            vmMetadata,
+            events,
+            backend,
+            quota,
+            authorization,
+            NullLogger<TemplateService>.Instance
         );
 
         _service = new EnvironmentService(
@@ -57,6 +105,12 @@ public class EnvironmentCleanupTests : IDisposable
             quota,
             email,
             users,
+            new EnvironmentRequestStore(_paths, NullLogger<EnvironmentRequestStore>.Instance),
+            events,
+            deletion,
+            templates,
+            vmMetadata,
+            authorization,
             NullLogger<EnvironmentService>.Instance
         );
     }

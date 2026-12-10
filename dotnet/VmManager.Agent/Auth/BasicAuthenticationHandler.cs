@@ -4,23 +4,34 @@ using System.Text.Encodings.Web;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.Extensions.Options;
 using VmManager.Agent.Services;
+using VmManager.Agent.Services.Monitoring;
 
 namespace VmManager.Agent.Auth;
 
 public class BasicAuthenticationHandler : AuthenticationHandler<AuthenticationSchemeOptions>
 {
+    public const string ThrottledItem = "vmm.throttled";
+
     private readonly UserService _userService;
+    private readonly LoginThrottle _throttle;
+    private readonly LoginAttemptTracker _attempts;
 
     public BasicAuthenticationHandler(
         IOptionsMonitor<AuthenticationSchemeOptions> options,
         ILoggerFactory logger,
         UrlEncoder encoder,
-        UserService userService
+        UserService userService,
+        LoginThrottle throttle,
+        LoginAttemptTracker attempts
     )
         : base(options, logger, encoder)
     {
         ArgumentNullException.ThrowIfNull(userService);
+        ArgumentNullException.ThrowIfNull(throttle);
+        ArgumentNullException.ThrowIfNull(attempts);
         _userService = userService;
+        _throttle = throttle;
+        _attempts = attempts;
     }
 
     protected override Task<AuthenticateResult> HandleAuthenticateAsync()
@@ -44,8 +55,20 @@ public class BasicAuthenticationHandler : AuthenticationHandler<AuthenticationSc
             string username = decoded[..colon];
             string password = decoded[(colon + 1)..];
 
+            string? address = Context.Connection.RemoteIpAddress?.ToString();
+            if (_throttle.IsBlocked(username, address, out TimeSpan retryAfter))
+            {
+                Context.Items[ThrottledItem] = (int)Math.Ceiling(retryAfter.TotalSeconds);
+                return Task.FromResult(AuthenticateResult.Fail("Too many failed attempts"));
+            }
+
             if (!_userService.ValidateCredentials(username, password))
+            {
+                _throttle.RecordFailure(username, address);
+                _attempts.RecordFailedAttempt(username, address);
                 return Task.FromResult(AuthenticateResult.Fail("Invalid username or password"));
+            }
+            _throttle.RecordSuccess(username, address);
 
             UserAccount? account = _userService.GetByUsername(username);
             if (account == null)
@@ -74,14 +97,22 @@ public class BasicAuthenticationHandler : AuthenticationHandler<AuthenticationSc
 
             return Task.FromResult(AuthenticateResult.Success(ticket));
         }
-        catch
+        catch (Exception ex)
         {
+            Logger.LogWarning(ex, "Basic authentication failed");
             return Task.FromResult(AuthenticateResult.Fail("Invalid authorization header"));
         }
     }
 
     protected override Task HandleChallengeAsync(AuthenticationProperties properties)
     {
+        if (Context.Items.TryGetValue(ThrottledItem, out object? seconds) && seconds is int retry)
+        {
+            Response.StatusCode = StatusCodes.Status429TooManyRequests;
+            Response.Headers.RetryAfter = retry.ToString();
+            return Task.CompletedTask;
+        }
+
         Response.StatusCode = 401;
         Response.Headers.WWWAuthenticate = "Basic realm=\"VmManager\"";
         return Task.CompletedTask;

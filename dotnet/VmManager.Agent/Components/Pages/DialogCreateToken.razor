@@ -1,0 +1,79 @@
+<MudDialog>
+    <DialogContent>
+        <MudTextField @bind-Value="_name" Label="Name" Required="true" Immediate="true" Class="mb-2"
+                      HelperText="For example the tool or pipeline that uses it." />
+
+        @if (CanCreateService)
+        {
+            <MudRadioGroup T="ApiTokenKind" @bind-Value="_kind" Class="mb-2">
+                <MudRadio Value="ApiTokenKind.Personal">Personal (acts as you)</MudRadio>
+                <MudRadio Value="ApiTokenKind.Service">Service (own identity)</MudRadio>
+            </MudRadioGroup>
+            @if (_kind == ApiTokenKind.Service)
+            {
+                <MudCheckBox T="bool" @bind-Value="_canSetOwner"
+                             Label="May set the owner of resources and act on any owner's resources" />
+            }
+        }
+
+        <MudNumericField T="int?" @bind-Value="_days" Label="Expires after (days)" Min="1"
+                         HelperText="@(_kind == ApiTokenKind.Personal ? "Empty: 90 days, maximum 365." : "Empty: never expires.")" />
+
+        <MudText Typo="Typo.subtitle2" Class="mt-3">Scopes</MudText>
+        <MudText Typo="Typo.caption" Color="Color.Secondary" Class="mb-1">
+            @(_kind == ApiTokenKind.Personal ? "Leave all unchecked to inherit every permission you have." : "Service tokens need at least one scope.")
+        </MudText>
+        <MudGrid Spacing="0">
+            @foreach (string permission in Permission.All.OrderBy(p => p))
+            {
+                <MudItem xs="12" sm="6">
+                    <MudCheckBox T="bool" Value="_scopes.Contains(permission)"
+                                 ValueChanged="(bool on) => Toggle(permission, on)"
+                                 Label="@permission" Dense="true" />
+                </MudItem>
+            }
+        </MudGrid>
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="Cancel">Cancel</MudButton>
+        <MudButton Color="Color.Primary" Variant="Variant.Filled"
+                   Disabled="@string.IsNullOrWhiteSpace(_name)" OnClick="Submit">Create</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter]
+    private IMudDialogInstance MudDialog { get; set; } = default!;
+
+    [Parameter]
+    public bool CanCreateService { get; set; }
+
+    private string _name = "";
+    private ApiTokenKind _kind = ApiTokenKind.Personal;
+    private bool _canSetOwner;
+    private int? _days;
+    private readonly HashSet<string> _scopes = new HashSet<string>();
+
+    private void Toggle(string permission, bool on)
+    {
+        if (on)
+            _scopes.Add(permission);
+        else
+            _scopes.Remove(permission);
+    }
+
+    private void Cancel() => MudDialog.Cancel();
+
+    private void Submit()
+    {
+        CreateApiTokenRequest request = new CreateApiTokenRequest
+        {
+            Name = _name.Trim(),
+            Kind = _kind,
+            Scopes = [.. _scopes],
+            ExpiresInDays = _days,
+            CanSetOwner = _kind == ApiTokenKind.Service && _canSetOwner,
+        };
+        MudDialog.Close(DialogResult.Ok(request));
+    }
+}

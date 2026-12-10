@@ -185,6 +185,6 @@ public class VmSharingService
         string json = JsonSerializer.Serialize(shares, WriteOptions);
         string tempPath = _sharesPath + ".tmp";
         File.WriteAllText(tempPath, json);
-        File.Move(tempPath, _sharesPath, true);
+        AtomicFile.Replace(tempPath, _sharesPath);
     }
 }

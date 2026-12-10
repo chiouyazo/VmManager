@@ -39,6 +39,8 @@ public static class BackendServiceCollectionExtensions
             services.AddSingleton<IMetricsProvider>(sp =>
                 sp.GetRequiredService<ProxmoxMetricsProvider>()
             );
+            services.AddSingleton<ITemplateBackend, ProxmoxTemplateBackend>();
+            services.AddSingleton<ProxmoxGuestAgentClient>();
         }
         else if (OperatingSystem.IsWindows())
         {
@@ -61,6 +63,7 @@ public static class BackendServiceCollectionExtensions
             services.AddSingleton<IMetricsProvider>(sp =>
                 sp.GetRequiredService<HyperVMetricsProvider>()
             );
+            services.AddSingleton<ITemplateBackend, UnsupportedTemplateBackend>();
         }
         else if (OperatingSystem.IsLinux())
         {
@@ -82,6 +85,7 @@ public static class BackendServiceCollectionExtensions
             services.AddSingleton<IMetricsProvider>(sp =>
                 sp.GetRequiredService<KvmMetricsProvider>()
             );
+            services.AddSingleton<ITemplateBackend, UnsupportedTemplateBackend>();
         }
 
         return services;

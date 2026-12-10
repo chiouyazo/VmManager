@@ -9,4 +9,5 @@ public enum EnvironmentStatus
     Ready,
     Failed,
     Expiring,
+    Resetting,
 }

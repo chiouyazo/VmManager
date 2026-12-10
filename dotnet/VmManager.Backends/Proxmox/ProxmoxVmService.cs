@@ -25,43 +25,52 @@ public class ProxmoxVmService
         try
         {
             JsonElement pool = await _api.GetAsync<JsonElement>($"/api2/json/pools/{_api.PoolId}");
-            List<int> vmIds = new List<int>();
+            HashSet<int> poolVmIds = new HashSet<int>();
             if (pool.TryGetProperty("members", out JsonElement members))
             {
                 foreach (JsonElement m in members.EnumerateArray())
                 {
                     if (m.TryGetProperty("type", out JsonElement t) && t.GetString() == "qemu")
-                        vmIds.Add(m.GetProperty("vmid").GetInt32());
+                        poolVmIds.Add(m.GetProperty("vmid").GetInt32());
                 }
             }
 
-            foreach (int vmid in vmIds)
+            // One bulk call for all VM statuses on the node instead of one /status/current
+            // per VM. The per-VM loop made the list scale linearly with VM count, and each
+            // Proxmox API round-trip is slow, so many VMs meant minutes to load.
+            JsonElement vms = await _api.GetAsync<JsonElement>(
+                $"/api2/json/nodes/{_api.Node}/qemu"
+            );
+            if (vms.ValueKind == JsonValueKind.Array)
             {
-                try
+                foreach (JsonElement vm in vms.EnumerateArray())
                 {
-                    JsonElement status = await _api.GetAsync<JsonElement>(
-                        $"{_api.VmPath(vmid)}/status/current"
-                    );
+                    if (!vm.TryGetProperty("vmid", out JsonElement vmidEl))
+                        continue;
+                    int vmid = vmidEl.GetInt32();
+                    if (!poolVmIds.Contains(vmid))
+                        continue;
+
                     result.Add(
                         new VmInstance
                         {
-                            Name = status.TryGetProperty("name", out JsonElement n)
+                            Name = vm.TryGetProperty("name", out JsonElement n)
                                 ? n.GetString() ?? $"vm-{vmid}"
                                 : $"vm-{vmid}",
-                            State = MapState(status.GetProperty("status").GetString() ?? ""),
-                            MemoryAssigned = status.TryGetProperty("maxmem", out JsonElement mem)
+                            State = MapState(
+                                vm.TryGetProperty("status", out JsonElement s)
+                                    ? s.GetString() ?? ""
+                                    : ""
+                            ),
+                            MemoryAssigned = vm.TryGetProperty("maxmem", out JsonElement mem)
                                 ? mem.GetInt64()
                                 : 0,
-                            Uptime = status.TryGetProperty("uptime", out JsonElement up)
+                            Uptime = vm.TryGetProperty("uptime", out JsonElement up)
                                 ? TimeSpan.FromSeconds(up.GetInt64())
                                 : TimeSpan.Zero,
                             Backend = "Proxmox",
                         }
                     );
-                }
-                catch (Exception ex)
-                {
-                    _logger.LogWarning(ex, "Failed to get status for VMID {VmId}", vmid);
                 }
             }
         }
@@ -168,17 +177,32 @@ public class ProxmoxVmService
         if (!pool.TryGetProperty("members", out JsonElement members))
             throw new InvalidOperationException($"Pool '{_api.PoolId}' has no members");
 
+        HashSet<int> poolVmIds = new HashSet<int>();
         foreach (JsonElement m in members.EnumerateArray())
         {
             if (m.TryGetProperty("type", out JsonElement t) && t.GetString() != "qemu")
                 continue;
-            int vmid = m.GetProperty("vmid").GetInt32();
-            JsonElement config = await _api.GetAsync<JsonElement>($"{_api.VmPath(vmid)}/config");
-            string vmName = config.TryGetProperty("name", out JsonElement n)
-                ? n.GetString() ?? ""
-                : "";
-            if (vmName.Equals(name, StringComparison.OrdinalIgnoreCase))
-                return vmid;
+            poolVmIds.Add(m.GetProperty("vmid").GetInt32());
+        }
+
+        // Resolve name -> vmid via one bulk qemu list instead of a /config call per VM,
+        // which otherwise makes every VM action (start/stop/connect/...) do N slow calls.
+        JsonElement vms = await _api.GetAsync<JsonElement>($"/api2/json/nodes/{_api.Node}/qemu");
+        if (vms.ValueKind == JsonValueKind.Array)
+        {
+            foreach (JsonElement vm in vms.EnumerateArray())
+            {
+                if (!vm.TryGetProperty("vmid", out JsonElement vmidEl))
+                    continue;
+                int vmid = vmidEl.GetInt32();
+                if (!poolVmIds.Contains(vmid))
+                    continue;
+                string vmName = vm.TryGetProperty("name", out JsonElement n)
+                    ? n.GetString() ?? ""
+                    : "";
+                if (vmName.Equals(name, StringComparison.OrdinalIgnoreCase))
+                    return vmid;
+            }
         }
 
         throw new InvalidOperationException($"VM '{name}' not found in pool '{_api.PoolId}'");

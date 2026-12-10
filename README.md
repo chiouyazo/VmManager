@@ -32,6 +32,19 @@ VmManager is designed for teams that need on-demand Windows VMs with minimal inf
 - **Post-creation scripts** - Run custom scripts after VM creation or startup
 - **VM name validation** - Cross-platform safe naming (letters, numbers, hyphens, dots, max 63 chars)
 
+### Automation API (REST and client library)
+- **API tokens** - Personal and service Bearer tokens next to Basic and cookie login: hashed storage (shown once), scopes from the permission set, expiry, revoke, last-used, optional "may set owner" right for service tokens, Tokens page in the UI
+- **Test environments** - Provision from an image or a template with scripts, text and binary files, TTL, `ready` snapshot, reset, long-poll wait, recovery after agent restarts, owner and share based access ([docs](docs/environments.md))
+- **Guest API** - Run scripts and commands in a guest (output streamed over SSE or polled by offset, exit code, timeout, cancel, run as SYSTEM or another user) and upload or download files in chunks; Windows over WinRM, Proxmox also over the QEMU guest agent
+- **Labels, TTL and endpoints on every VM** - Label filter (`GET /api/vms?label=k=v`), automatic deletion at TTL, named endpoints and port probes, network info per VM
+- **Templates over REST** - List, create from a VM, create a VM from a template (name, size, networks, labels, TTL, linked or full clone), delete (Proxmox)
+- **Warm pools** - Pre-created ready VMs per pool, claim API that sets owner, TTL and labels, automatic refill, metrics
+- **TCP tunnel to VM ports** - Authenticated WebSocket (`/api/vms/{name}/tunnel?port=`) for consumers that cannot route to the VM network
+- **Events** - Permission filtered SSE stream and webhooks for VM, environment and pool changes
+- **RDP files and shell profiles** - Desktop, RemoteApp and alternate-shell `.rdp` files; admins define which programs users may open ([docs](docs/rdp-profiles.md))
+- **`VmManager.Client`** - Typed .NET client for the whole REST surface with helpers for waiting, streaming, chunked upload and tunnels ([docs](dotnet/VmManager.Client/README.md))
+- **API reference** - [docs/api-reference.md](docs/api-reference.md), OpenAPI at `/swagger`
+
 ### RDP CredSSP Proxy
 - **Transparent RDP access** - Users connect with their VmManager credentials, proxy authenticates to VMs
 - **Per-user VM credentials** - 4-level hierarchy: per-user-per-VM > per-user global > per-VM default > global default
@@ -66,7 +79,7 @@ VmManager is designed for teams that need on-demand Windows VMs with minimal inf
 ### User Management
 - **Email + username accounts** - Users identified by email, with optional short username for login
 - **PBKDF2-SHA256 passwords** - 100K iterations, salted
-- **23 granular permissions** - VM, snapshot, catalog, settings, RDP, monitoring, user management
+- **34 granular permissions** - VM, snapshot, catalog, settings, RDP, monitoring, user management
 - **VM sharing** - Share VMs with specific users, grant per-VM permissions
 - **VM ownership** - Track who created each VM, transfer ownership
 - **Quotas** - Per-user and global VM limits
@@ -166,7 +179,7 @@ Key endpoint groups:
 | `SmtpEnabled` | `false` | Enable email notifications |
 | `Monitoring.Enabled` | `false` | Enable monitoring system |
 
-See [Architecture](docs/architecture.md), [Install Guide](docs/install-guide.md), and [Troubleshooting](docs/troubleshooting.md) for full documentation.
+See [Architecture](docs/architecture.md), [Install Guide](docs/install-guide.md), and [Troubleshooting](docs/troubleshooting.md) for full documentation. Developers: [Development](docs/development.md), [API reference](docs/api-reference.md), [Environments](docs/environments.md).
 
 ## Build
 

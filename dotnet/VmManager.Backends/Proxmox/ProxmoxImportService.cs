@@ -5,6 +5,7 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using Microsoft.Extensions.Logging;
 using VmManager.Backends.Kvm;
+using VmManager.Backends.Shared;
 using VmManager.Contracts.Interfaces;
 using VmManager.Contracts.Models;
 
@@ -49,6 +50,7 @@ public class ProxmoxImportService
         CancellationToken cancellationToken = default
     )
     {
+        extractedFolder = ExtractedFolderGuard.Require(extractedFolder, localVmPath);
         _logger.LogInformation(
             "Importing VM {VmName} from {Folder} (Memory={Mb}MB, CPU={Cpu})",
             vmName ?? "auto",
@@ -310,9 +312,18 @@ public class ProxmoxImportService
         int cpuCount,
         bool skipDefaultNetwork = false,
         Action<string>? onStatus = null,
-        CancellationToken cancellationToken = default
+        CancellationToken cancellationToken = default,
+        bool? fullCloneOverride = null,
+        IReadOnlyList<VmNetworkSpec>? networks = null
     )
     {
+        string? networkError = NetworkSpecValidator.ValidateFormat(
+            networks,
+            GuestNetworkPolicy.Current.MaxNicCount
+        );
+        if (networkError != null)
+            throw new ArgumentException(networkError, nameof(networks));
+
         onStatus?.Invoke("Allocating VM ID...");
         int vmid = await _api.GetNextVmIdAsync();
         _logger.LogInformation(
@@ -322,7 +333,7 @@ public class ProxmoxImportService
             templateVmId
         );
 
-        bool fullClone = _api.FullClone;
+        bool fullClone = fullCloneOverride ?? _api.FullClone;
         onStatus?.Invoke(
             fullClone ? "Creating full clone from template..." : "Cloning from template..."
         );
@@ -380,7 +391,21 @@ public class ProxmoxImportService
 
         if (sata0Value != null)
             configParams["sata0"] = sata0Value;
-        if (!skipDefaultNetwork)
+        if (networks is { Count: > 0 })
+        {
+            for (int i = 0; i < networks.Count; i++)
+            {
+                VmNetworkSpec spec = networks[i];
+                string nic =
+                    NetworkSpecValidator.NormalizeModel(spec.Model)
+                    + ",bridge="
+                    + (string.IsNullOrWhiteSpace(spec.Bridge) ? bridge : spec.Bridge.Trim());
+                if (spec.VlanTag > 0)
+                    nic += ",tag=" + spec.VlanTag;
+                configParams["net" + i] = nic;
+            }
+        }
+        else if (!skipDefaultNetwork)
             configParams["net0"] = networkParam;
 
         await _api.PutAsync($"{_api.VmPath(vmid)}/config", configParams);

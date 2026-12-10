@@ -9,9 +9,16 @@ public static class RdpEndpoints
         endpoints
             .MapGet(
                 "/api/rdp-sessions",
-                (RdpSessionStore sessionStore) =>
+                (HttpContext context, RdpSessionStore sessionStore, AuthorizationService auth) =>
                 {
-                    IReadOnlyList<RdpSession> sessions = sessionStore.GetAllSessions();
+                    bool seeAll = auth.HasPermission(context.User, Permission.UsersManage);
+                    string caller = context.User.Identity?.Name ?? "";
+                    IEnumerable<RdpSession> sessions = sessionStore
+                        .GetAllSessions()
+                        .Where(s =>
+                            seeAll
+                            || string.Equals(s.Username, caller, StringComparison.OrdinalIgnoreCase)
+                        );
                     return Results.Ok(
                         sessions.Select(s => new
                         {

@@ -44,3 +44,5 @@ Log.Information("  Swagger:   http://localhost:18275/swagger");
 Log.Information("  RDP Proxy: port 13389 (token-authenticated)");
 
 await AgentHost.RunAsync(args);
+
+public partial class Program;

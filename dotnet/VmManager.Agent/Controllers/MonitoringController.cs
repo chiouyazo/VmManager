@@ -9,7 +9,7 @@ namespace VmManager.Agent.Controllers;
 /// <summary>Monitoring and metrics endpoints.</summary>
 [ApiController]
 [Route("api/monitoring")]
-[Authorize]
+[Authorize(Policy = Permission.MonitoringView)]
 public sealed class MonitoringController : ControllerBase
 {
     private readonly AlertStore _alertStore;

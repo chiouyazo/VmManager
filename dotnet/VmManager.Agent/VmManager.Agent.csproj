@@ -9,6 +9,7 @@
     <PublishSingleFile>true</PublishSingleFile>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <NoWarn>$(NoWarn);1591</NoWarn>
+    <VmmSonarBaseline>true</VmmSonarBaseline>
   </PropertyGroup>
 
   <ItemGroup>
@@ -18,16 +19,17 @@
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="Microsoft.Extensions.Hosting.WindowsServices" Version="10.*" />
-    <PackageReference Include="Microsoft.Extensions.Hosting.Systemd" Version="10.*" />
+    <PackageReference Include="Microsoft.Extensions.Hosting.WindowsServices" Version="10.0.14" />
+    <PackageReference Include="Microsoft.Extensions.Hosting.Systemd" Version="10.0.14" />
     <PackageReference Include="MudBlazor" Version="9.5.0" />
-    <PackageReference Include="Serilog.AspNetCore" Version="9.*" />
-    <PackageReference Include="Swashbuckle.AspNetCore" Version="9.*" />
-    <PackageReference Include="System.Management" Version="9.*" />
+    <PackageReference Include="Serilog.AspNetCore" Version="9.0.0" />
+    <PackageReference Include="Swashbuckle.AspNetCore" Version="9.0.6" />
+    <PackageReference Include="System.Management" Version="9.0.22" />
   </ItemGroup>
 
   <ItemGroup>
     <InternalsVisibleTo Include="VmManager.Tests" />
+    <InternalsVisibleTo Include="VmManager.Agent.Tests" />
   </ItemGroup>
 
   <ItemGroup>

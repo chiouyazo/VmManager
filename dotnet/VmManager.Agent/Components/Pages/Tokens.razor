@@ -1,0 +1,149 @@
+@page "/tokens"
+@using System.Security.Claims
+@attribute [Authorize]
+@inject ApiTokenService TokenSvc
+@inject BasicAuthStateProvider AuthState
+@inject AuthorizationService AuthService
+@inject IDialogService DialogService
+@inject ISnackbar Snackbar
+
+<MudStack Row="true" AlignItems="AlignItems.Center" Class="mb-4">
+    <MudText Typo="Typo.h5" Class="py-2">API Tokens</MudText>
+    <MudSpacer />
+    @if (_canSeeAll)
+    {
+        <MudSwitch T="bool" Value="_all" ValueChanged="OnAllChanged" Label="All tokens" Color="Color.Primary" />
+    }
+    <MudButton Variant="Variant.Filled" Color="Color.Primary"
+               StartIcon="@Icons.Material.Filled.Add" OnClick="ShowCreate">
+        New Token
+    </MudButton>
+    <MudIconButton Icon="@Icons.Material.Filled.Refresh" OnClick="Load" />
+</MudStack>
+
+<MudAlert Severity="Severity.Info" Dense="true" Class="mb-4">
+    Use a token as <code>Authorization: Bearer vmm_...</code> in API clients. The secret is shown once when the token is created.
+</MudAlert>
+
+@if (_tokens.Count == 0)
+{
+    <div class="empty-state">
+        <MudIcon Icon="@Icons.Material.Filled.VpnKey" />
+        <MudText Typo="Typo.h6" Color="Color.Secondary">No tokens</MudText>
+    </div>
+}
+else
+{
+    <MudSimpleTable Dense="true" Hover="true">
+        <thead>
+            <tr>
+                <th>Name</th>
+                <th>Kind</th>
+                <th>Owner</th>
+                <th>Scopes</th>
+                <th>Expires</th>
+                <th>Last used</th>
+                <th>Status</th>
+                <th></th>
+            </tr>
+        </thead>
+        <tbody>
+            @foreach (ApiTokenInfo token in _tokens)
+            {
+                <tr>
+                    <td>@token.Name <MudText Typo="Typo.caption" Color="Color.Secondary">@token.Id</MudText></td>
+                    <td>@token.Kind@(token.CanSetOwner ? " (may set owner)" : "")</td>
+                    <td>@token.Owner</td>
+                    <td>@(token.Scopes.Count == 0 ? "all permissions" : string.Join(", ", token.Scopes))</td>
+                    <td>@(token.ExpiresAt?.ToLocalTime().ToString("yyyy-MM-dd") ?? "never")</td>
+                    <td>@(token.LastUsedAt?.ToLocalTime().ToString("yyyy-MM-dd HH:mm") ?? "-")</td>
+                    <td>
+                        <MudChip T="string" Size="Size.Small" Color="@(token.IsActive ? Color.Success : Color.Default)">
+                            @(token.RevokedAt != null ? "Revoked" : token.IsActive ? "Active" : "Expired")
+                        </MudChip>
+                    </td>
+                    <td>
+                        @if (token.IsActive)
+                        {
+                            <MudIconButton Icon="@Icons.Material.Filled.Block" Size="Size.Small" Color="Color.Error"
+                                           Title="Revoke" OnClick="() => Revoke(token)" />
+                        }
+                    </td>
+                </tr>
+            }
+        </tbody>
+    </MudSimpleTable>
+}
+
+@code {
+    private List<ApiTokenInfo> _tokens = new List<ApiTokenInfo>();
+    private ClaimsPrincipal _user = new ClaimsPrincipal();
+    private bool _all;
+    private bool _canSeeAll;
+    private bool _canCreateService;
+
+    protected override async Task OnInitializedAsync()
+    {
+        _user = (await AuthState.GetAuthenticationStateAsync()).User;
+        _canSeeAll = AuthService.HasPermission(_user, Permission.UsersManage);
+        _canCreateService = _canSeeAll;
+        await Load();
+    }
+
+    private Task Load()
+    {
+        _tokens = TokenSvc.List(_user, _all);
+        return Task.CompletedTask;
+    }
+
+    private async Task OnAllChanged(bool value)
+    {
+        _all = value;
+        await Load();
+    }
+
+    private async Task ShowCreate()
+    {
+        DialogParameters<DialogCreateToken> parameters = new DialogParameters<DialogCreateToken>
+        {
+            { x => x.CanCreateService, _canCreateService },
+        };
+        IDialogReference dialog = await DialogService.ShowAsync<DialogCreateToken>("New API token", parameters);
+        DialogResult? result = await dialog.Result;
+        if (result is not { Canceled: false, Data: CreateApiTokenRequest request })
+            return;
+
+        try
+        {
+            CreateApiTokenResponse created = TokenSvc.Create(request, _user);
+            await Load();
+
+            DialogParameters<DialogTokenSecret> secretParameters = new DialogParameters<DialogTokenSecret>
+            {
+                { x => x.Token, created.Token },
+            };
+            await DialogService.ShowAsync<DialogTokenSecret>("Token created", secretParameters);
+        }
+        catch (TokenValidationException ex)
+        {
+            Snackbar.Add(ex.Message, Severity.Warning);
+        }
+    }
+
+    private async Task Revoke(ApiTokenInfo token)
+    {
+        DialogParameters<DialogConfirm> parameters = new DialogParameters<DialogConfirm>
+        {
+            { x => x.Message, $"Revoke token '{token.Name}'? Clients using it lose access immediately." },
+            { x => x.ConfirmText, "Revoke" },
+        };
+        IDialogReference dialog = await DialogService.ShowAsync<DialogConfirm>("Revoke token", parameters);
+        DialogResult? result = await dialog.Result;
+        if (result?.Canceled ?? true)
+            return;
+
+        TokenSvc.Revoke(token.Id, _user);
+        Snackbar.Add("Token revoked", Severity.Success);
+        await Load();
+    }
+}

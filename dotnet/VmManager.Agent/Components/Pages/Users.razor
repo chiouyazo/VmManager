@@ -1,7 +1,7 @@
 @page "/users"
 @using System.Security.Cryptography
 @using VmManager.Agent.Services
-@attribute [Authorize]
+@attribute [Authorize(Policy = Permission.UsersManage)]
 @inject UserService UserService
 @inject EmailService EmailService
 @inject VmOwnershipService OwnershipService
@@ -209,12 +209,12 @@
             UserService.ChangePassword(user.Username, tempPassword);
             UserService.SetMustChangePassword(user.Username, true);
 
-            string loginUrl = NavigationManager.BaseUri.TrimEnd('/') + "/login";
+            string loginUrl = PublicUrl.Resolve(SettingsService.Load(), NavigationManager.BaseUri) + "/login";
 
             string body = "<h2>Welcome to VmManager</h2>"
                 + "<p>An account has been created for you.</p>"
-                + "<p><b>Username:</b> " + user.Username + "<br/>"
-                + "<b>Temporary Password:</b> <code>" + tempPassword + "</code></p>"
+                + "<p><b>Username:</b> " + PublicUrl.Encode(user.Username) + "<br/>"
+                + "<b>Temporary Password:</b> <code>" + PublicUrl.Encode(tempPassword) + "</code></p>"
                 + "<p><a href=\"" + loginUrl + "\">Login here to change your password</a></p>"
                 + "<p>You will be required to change your password on first login.</p>";
 

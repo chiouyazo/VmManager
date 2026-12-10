@@ -7,6 +7,16 @@ using Xunit.Abstractions;
 
 namespace VmManager.Tests.Integration;
 
+/// <summary>Runs only when VMMANAGER_NEXUS_TESTS=1 is set, because it needs a reachable Nexus.</summary>
+public sealed class NexusFactAttribute : FactAttribute
+{
+    public NexusFactAttribute()
+    {
+        if (Environment.GetEnvironmentVariable("VMMANAGER_NEXUS_TESTS") != "1")
+            Skip = "Set VMMANAGER_NEXUS_TESTS=1 to run tests against a live Nexus.";
+    }
+}
+
 public class NexusConnectionTest
 {
     private readonly ITestOutputHelper _output;
@@ -16,7 +26,7 @@ public class NexusConnectionTest
         _output = output;
     }
 
-    [Fact]
+    [NexusFact]
     public async Task ListRawRepos_ReturnsRepos()
     {
         List<string> repos = await NexusCatalogService.ListRawRepositoriesAsync(
@@ -33,7 +43,7 @@ public class NexusConnectionTest
         repos.Should().Contain("Intern_VmImages");
     }
 
-    [Fact]
+    [NexusFact]
     public async Task LoadCatalog_FromInternVmImages_FindsCrywin()
     {
         FeedConfiguration feed = new FeedConfiguration

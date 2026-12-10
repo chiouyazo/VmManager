@@ -1,0 +1,35 @@
+<MudDialog>
+    <DialogContent>
+        <MudNumericField T="int?" @bind-Value="_ttl" Label="TTL (minutes)" Min="1"
+                         HelperText="Empty uses the pool default." Class="mb-2" />
+        <MudNumericField T="int" @bind-Value="_wait" Label="Wait for stock (seconds)" Min="0" Max="900" Class="mb-2" />
+        <MudTextField @bind-Value="_labels" Label="Extra labels (key=value, comma separated)" />
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="Cancel">Cancel</MudButton>
+        <MudButton Color="Color.Primary" Variant="Variant.Filled" OnClick="Submit">Claim</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter]
+    private IMudDialogInstance MudDialog { get; set; } = default!;
+
+    private int? _ttl;
+    private int _wait;
+    private string _labels = "";
+
+    private void Cancel() => MudDialog.Cancel();
+
+    private void Submit() =>
+        MudDialog.Close(
+            DialogResult.Ok(
+                new ClaimPoolRequest
+                {
+                    TtlMinutes = _ttl,
+                    WaitSeconds = _wait,
+                    Labels = LabelText.Parse(_labels),
+                }
+            )
+        );
+}

@@ -2,6 +2,7 @@ using System.Diagnostics;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using VmManager.Agent.Services;
+using VmManager.Backends.Shared;
 using VmManager.Contracts.Models;
 
 namespace VmManager.Agent.Controllers;
@@ -192,11 +193,7 @@ public class CatalogController : ControllerBase
     public IActionResult DeleteLocalImage([FromQuery] string path)
     {
         AppSettings settingsCheck = _settingsService.Load();
-        string extractedDir = Path.GetFullPath(
-            Path.Combine(settingsCheck.LocalVmPath, "extracted")
-        );
-        string fullPath = Path.GetFullPath(path);
-        if (!fullPath.StartsWith(extractedDir, StringComparison.OrdinalIgnoreCase))
+        if (!ExtractedFolderGuard.TryResolve(path, settingsCheck.LocalVmPath, out string fullPath))
             return BadRequest(
                 new { error = "Path must be within the extracted images directory." }
             );
@@ -214,7 +211,13 @@ public class CatalogController : ControllerBase
                 foreach (string file in Directory.GetFiles(downloadsDir))
                 {
                     string fileName = Path.GetFileName(file);
-                    if (fileName.StartsWith(dirName, StringComparison.OrdinalIgnoreCase))
+                    if (
+                        string.Equals(
+                            Path.GetFileNameWithoutExtension(fileName),
+                            dirName,
+                            StringComparison.OrdinalIgnoreCase
+                        )
+                    )
                     {
                         _logger.LogInformation("Deleting download file: {File}", file);
                         System.IO.File.Delete(file);
@@ -236,6 +239,7 @@ public class CatalogController : ControllerBase
 
         IBackgroundTask task = _backgroundTaskManager.StartTask(
             "Importing " + request.VersionRef,
+            User.Identity?.Name ?? "",
             async ctx =>
             {
                 string downloadUrl = await _catalogAggregator.GetDownloadUrlAsync(
@@ -390,9 +394,50 @@ public class CatalogController : ControllerBase
     {
         string currentUser = User.Identity?.Name ?? "admin";
 
+        string? nameError = VmNameValidator.GetError(request.Name);
+        if (nameError != null)
+            return BadRequest(new { error = nameError });
+
+        AppSettings requestSettings = _settingsService.Load();
+        if (
+            !ExtractedFolderGuard.TryResolve(
+                request.ExtractedFolder,
+                requestSettings.LocalVmPath,
+                out string extractedFolder
+            )
+        )
+            return BadRequest(
+                new { error = "ExtractedFolder must be inside the extracted images directory." }
+            );
+        request.ExtractedFolder = extractedFolder;
+
+        SecuritySettings security = requestSettings.EffectiveSecurity;
+        bool privileged = User.IsInRole("Admin");
+        if (
+            !privileged
+            && (
+                (security.MaxVmMemoryMb > 0 && request.MemoryMb > security.MaxVmMemoryMb)
+                || (security.MaxVmCpuCount > 0 && request.CpuCount > security.MaxVmCpuCount)
+            )
+        )
+            return BadRequest(
+                new
+                {
+                    error = $"memoryMb may not exceed {security.MaxVmMemoryMb} and cpuCount may not exceed {security.MaxVmCpuCount}.",
+                }
+            );
+
         QuotaCheckResult quotaCheck = await _quotaService.CheckCanCreateVmAsync(currentUser);
         if (!quotaCheck.Allowed)
             return BadRequest(new { error = quotaCheck.Reason });
+
+        List<VmInstance> existingVms = await _backend.GetVmsAsync();
+        if (
+            existingVms.Any(v =>
+                string.Equals(v.Name, request.Name, StringComparison.OrdinalIgnoreCase)
+            )
+        )
+            return Conflict(new { error = $"A VM named '{request.Name}' already exists." });
 
         _logger.LogInformation(
             "Creating VM {VmName} from {ExtractedFolder}, Origin: FeedId={FeedId}, FeedUrl={FeedUrl}, Repo={Repo}, ImageId={ImageId}",
@@ -408,6 +453,7 @@ public class CatalogController : ControllerBase
 
         IBackgroundTask task = _backgroundTaskManager.StartTask(
             "Creating VM " + request.Name,
+            User.Identity?.Name ?? "",
             async ctx =>
             {
                 List<(string SwitchName, VmNetworkAdapter Config)>? networkMappings = null;
@@ -540,7 +586,7 @@ public class CatalogController : ControllerBase
             string body =
                 $@"
 <h2>VM Ready</h2>
-<p>Your VM <b>{vmName}</b> has been created and is ready to use.</p>
+<p>Your VM <b>{PublicUrl.Encode(vmName)}</b> has been created and is ready to use.</p>
 <p>You can connect to it from the VmManager client.</p>";
 
             await _emailService.SendAsync(email, "VM Ready: " + vmName, body);
@@ -567,13 +613,13 @@ public class CatalogController : ControllerBase
                 "<h2>Orphaned VM</h2>"
                     + "<p>VM creation failed and the VM could not be automatically deleted from Proxmox.</p>"
                     + "<p><b>VM Name:</b> "
-                    + ex.VmName
+                    + PublicUrl.Encode(ex.VmName)
                     + "<br/>"
                     + "<b>VMID:</b> "
                     + ex.VmId
                     + "<br/>"
                     + "<b>Error:</b> "
-                    + ex.Message
+                    + PublicUrl.Encode(ex.Message)
                     + "</p>"
                     + "<p>Please delete VMID "
                     + ex.VmId

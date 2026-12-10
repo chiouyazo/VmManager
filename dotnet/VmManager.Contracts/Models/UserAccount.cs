@@ -2,6 +2,8 @@ namespace VmManager.Contracts.Models;
 
 public class UserAccount
 {
+    public string Id { get; set; } = "";
+    public string PasswordStamp { get; set; } = "";
     public string Username { get; set; } = "";
     public string PasswordHash { get; set; } = "";
     public string Salt { get; set; } = "";

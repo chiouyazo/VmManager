@@ -1,0 +1,45 @@
+<MudDialog>
+    <DialogContent>
+        <MudSelect T="string" @bind-Value="_source" Label="Source VM" Required="true" Class="mb-2"
+                   HelperText="A copy of this VM is converted; the VM itself stays usable.">
+            @foreach (string name in VmNames)
+            {
+                <MudSelectItem Value="@name">@name</MudSelectItem>
+            }
+        </MudSelect>
+        <MudTextField @bind-Value="_name" Label="Template name" Required="true" Immediate="true" Class="mb-2" />
+        <MudTextField @bind-Value="_description" Label="Description" Lines="2" />
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="Cancel">Cancel</MudButton>
+        <MudButton Color="Color.Primary" Variant="Variant.Filled"
+                   Disabled="@(string.IsNullOrWhiteSpace(_name) || string.IsNullOrWhiteSpace(_source))"
+                   OnClick="Submit">Create</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter]
+    private IMudDialogInstance MudDialog { get; set; } = default!;
+
+    [Parameter]
+    public List<string> VmNames { get; set; } = [];
+
+    private string _source = "";
+    private string _name = "";
+    private string _description = "";
+
+    private void Cancel() => MudDialog.Cancel();
+
+    private void Submit() =>
+        MudDialog.Close(
+            DialogResult.Ok(
+                new CreateTemplateRequest
+                {
+                    SourceVm = _source,
+                    Name = _name.Trim(),
+                    Description = _description.Trim(),
+                }
+            )
+        );
+}

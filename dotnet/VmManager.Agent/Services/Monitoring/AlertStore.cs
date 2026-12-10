@@ -169,7 +169,7 @@ public sealed class AlertStore
             string json = JsonSerializer.Serialize(_alerts, JsonOptions);
             string tmpPath = _filePath + ".tmp";
             File.WriteAllText(tmpPath, json);
-            File.Move(tmpPath, _filePath, overwrite: true);
+            AtomicFile.Replace(tmpPath, _filePath);
         }
         catch (Exception ex)
         {

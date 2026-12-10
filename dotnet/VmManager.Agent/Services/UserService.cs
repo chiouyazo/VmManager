@@ -11,16 +11,34 @@ public class UserService
     private readonly string _credentialsPath;
     private readonly ILogger<UserService> _logger;
     private static readonly object FileLock = new object();
+    private static readonly TimeSpan AuthCacheLifetime = TimeSpan.FromSeconds(60);
 
     private static readonly JsonSerializerOptions WriteOptions = new JsonSerializerOptions
     {
         WriteIndented = true,
     };
 
-    public UserService(IAppPaths paths, ILogger<UserService> logger)
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<
+        string,
+        DateTime
+    > _authCache = new System.Collections.Concurrent.ConcurrentDictionary<string, DateTime>();
+    private List<UserAccount>? _cache;
+    private DateTime _cacheWriteTimeUtc;
+    private long _cacheLength;
+
+    public event Action<string, UserChangeKind>? UserChanged;
+
+    private readonly SecretProtector? _protector;
+
+    public UserService(
+        IAppPaths paths,
+        ILogger<UserService> logger,
+        SecretProtector? protector = null
+    )
     {
         ArgumentNullException.ThrowIfNull(paths);
         ArgumentNullException.ThrowIfNull(logger);
+        _protector = protector;
         _usersPath = paths.UsersPath;
         _credentialsPath = Path.Combine(paths.AppDataDir, "api-credentials.txt");
         _logger = logger;
@@ -31,7 +49,7 @@ public class UserService
     {
         lock (FileLock)
         {
-            return LoadUsers();
+            return [.. LoadUsers().Select(Clone)];
         }
     }
 
@@ -39,10 +57,25 @@ public class UserService
     {
         lock (FileLock)
         {
-            List<UserAccount> users = LoadUsers();
-            return FindUser(users, username);
+            UserAccount? user = FindUser(LoadUsers(), username);
+            return user == null ? null : Clone(user);
         }
     }
+
+    public UserAccount? GetById(string id)
+    {
+        if (string.IsNullOrEmpty(id))
+            return null;
+        lock (FileLock)
+        {
+            UserAccount? user = LoadUsers()
+                .FirstOrDefault(u => string.Equals(u.Id, id, StringComparison.Ordinal));
+            return user == null ? null : Clone(user);
+        }
+    }
+
+    private static UserAccount Clone(UserAccount user) =>
+        JsonSerializer.Deserialize<UserAccount>(JsonSerializer.Serialize(user))!;
 
     private static UserAccount? FindUser(List<UserAccount> users, string identifier)
     {
@@ -75,6 +108,8 @@ public class UserService
             string salt = GenerateSalt();
             UserAccount account = new UserAccount
             {
+                Id = Guid.NewGuid().ToString("N"),
+                PasswordStamp = Guid.NewGuid().ToString("N"),
                 Username = username,
                 Email = EmailValidator.IsValid(username) ? username : "",
                 PasswordHash = HashPassword(password, salt),
@@ -89,23 +124,27 @@ public class UserService
             users.Add(account);
             SaveUsers(users);
             _logger.LogInformation("Created user {Username} (admin={IsAdmin})", username, isAdmin);
-            return account;
+            return Clone(account);
         }
     }
 
     public void DeleteUser(string username)
     {
+        string removedName;
         lock (FileLock)
         {
             List<UserAccount> users = LoadUsers();
-            int removed = users.RemoveAll(u =>
+            UserAccount? target = users.FirstOrDefault(u =>
                 string.Equals(u.Username, username, StringComparison.OrdinalIgnoreCase)
             );
-            if (removed == 0)
+            if (target == null)
                 throw new InvalidOperationException("User not found: " + username);
+            removedName = target.Username;
+            users.Remove(target);
             SaveUsers(users);
             _logger.LogInformation("Deleted user {Username}", username);
         }
+        UserChanged?.Invoke(removedName, UserChangeKind.Deleted);
     }
 
     public void UpdatePermissions(string username, HashSet<string> permissions)
@@ -238,30 +277,70 @@ public class UserService
 
     public bool ValidateCredentials(string username, string password)
     {
+        string salt;
+        string expectedHash;
+        string knownUsername;
+        bool needsNtHash;
         lock (FileLock)
         {
-            List<UserAccount> users = LoadUsers();
-            UserAccount? user = FindUser(users, username);
+            UserAccount? user = FindUser(LoadUsers(), username);
             if (user == null)
             {
                 _logger.LogWarning("Login failed: user not found for [{Username}]", username);
                 return false;
             }
-            string hash = HashPassword(password, user.Salt);
-            bool valid = CryptographicOperations.FixedTimeEquals(
-                Encoding.UTF8.GetBytes(hash),
-                Encoding.UTF8.GetBytes(user.PasswordHash)
-            );
-
-            if (valid && string.IsNullOrEmpty(user.NtHash))
-            {
-                user.NtHash = ComputeNtHashHex(password);
-                SaveUsers(users);
-            }
-
-            return valid;
+            salt = user.Salt;
+            expectedHash = user.PasswordHash;
+            knownUsername = user.Username;
+            needsNtHash = string.IsNullOrEmpty(user.NtHash);
         }
+
+        string cacheKey = AuthCacheKey(knownUsername, password, expectedHash);
+        DateTime now = DateTime.UtcNow;
+        if (!needsNtHash && _authCache.TryGetValue(cacheKey, out DateTime until) && until > now)
+            return true;
+
+        string hash = HashPassword(password, salt);
+        bool valid = CryptographicOperations.FixedTimeEquals(
+            Encoding.UTF8.GetBytes(hash),
+            Encoding.UTF8.GetBytes(expectedHash)
+        );
+        if (!valid)
+            return false;
+
+        if (needsNtHash)
+        {
+            lock (FileLock)
+            {
+                UserAccount? user = FindUser(LoadUsers(), knownUsername);
+                if (user != null && string.IsNullOrEmpty(user.NtHash))
+                {
+                    user.NtHash = ComputeNtHashHex(password);
+                    SaveUsers(LoadUsers());
+                }
+            }
+        }
+
+        if (_authCache.Count > 1024)
+        {
+            foreach (KeyValuePair<string, DateTime> entry in _authCache)
+            {
+                if (entry.Value <= now)
+                    _authCache.TryRemove(entry.Key, out _);
+            }
+        }
+        _authCache[cacheKey] = now + AuthCacheLifetime;
+        return true;
     }
+
+    private static string AuthCacheKey(string username, string password, string passwordHash) =>
+        Convert.ToHexString(
+            SHA256.HashData(
+                Encoding.UTF8.GetBytes(
+                    username.ToLowerInvariant() + "\0" + password + "\0" + passwordHash
+                )
+            )
+        );
 
     public void RenameUser(string oldUsername, string newUsername)
     {
@@ -279,7 +358,9 @@ public class UserService
                 )
             )
                 throw new InvalidOperationException("Username already taken: " + newUsername);
+            oldUsername = user.Username;
             user.Username = newUsername;
+            user.PasswordStamp = Guid.NewGuid().ToString("N");
             SaveUsers(users);
             _logger.LogInformation(
                 "Renamed user {OldUsername} to {NewUsername}",
@@ -287,10 +368,12 @@ public class UserService
                 newUsername
             );
         }
+        UserChanged?.Invoke(oldUsername, UserChangeKind.Renamed);
     }
 
     public void ChangePassword(string username, string newPassword)
     {
+        string changed;
         lock (FileLock)
         {
             List<UserAccount> users = LoadUsers();
@@ -300,10 +383,24 @@ public class UserService
             user.Salt = GenerateSalt();
             user.PasswordHash = HashPassword(newPassword, user.Salt);
             user.NtHash = ComputeNtHashHex(newPassword);
+            user.PasswordStamp = Guid.NewGuid().ToString("N");
             user.MustChangePassword = false;
+            changed = user.Username;
             SaveUsers(users);
             _logger.LogInformation("Changed password for user {Username}", username);
+            if (user.IsAdmin && File.Exists(_credentialsPath))
+            {
+                try
+                {
+                    File.Delete(_credentialsPath);
+                }
+                catch (IOException ex)
+                {
+                    _logger.LogWarning(ex, "Could not delete {Path}", _credentialsPath);
+                }
+            }
         }
+        UserChanged?.Invoke(changed, UserChangeKind.PasswordChanged);
     }
 
     public byte[]? GetNtHash(string username)
@@ -341,6 +438,8 @@ public class UserService
 
             UserAccount admin = new UserAccount
             {
+                Id = Guid.NewGuid().ToString("N"),
+                PasswordStamp = Guid.NewGuid().ToString("N"),
                 Username = "admin",
                 PasswordHash = HashPassword(password, salt),
                 Salt = salt,
@@ -365,15 +464,60 @@ public class UserService
     private List<UserAccount> LoadUsers()
     {
         if (!File.Exists(_usersPath))
+        {
+            _cache = null;
             return [];
+        }
 
         try
         {
+            FileInfo info = new FileInfo(_usersPath);
+            if (
+                _cache != null
+                && info.LastWriteTimeUtc == _cacheWriteTimeUtc
+                && info.Length == _cacheLength
+            )
+                return _cache;
+
             string json = File.ReadAllText(_usersPath);
-            return JsonSerializer.Deserialize<List<UserAccount>>(json) ?? [];
+            List<UserAccount> users = JsonSerializer.Deserialize<List<UserAccount>>(json) ?? [];
+
+            bool migrated = false;
+            foreach (UserAccount user in users)
+            {
+                if (_protector != null)
+                {
+                    migrated |=
+                        (user.NtHash.Length > 0 && !user.NtHash.StartsWith(SecretProtector.Prefix))
+                        || (
+                            user.VmPassword.Length > 0
+                            && !user.VmPassword.StartsWith(SecretProtector.Prefix)
+                        );
+                    user.NtHash = _protector.Unprotect(user.NtHash);
+                    user.VmPassword = _protector.Unprotect(user.VmPassword);
+                }
+                if (string.IsNullOrEmpty(user.Id))
+                {
+                    user.Id = Guid.NewGuid().ToString("N");
+                    migrated = true;
+                }
+                if (string.IsNullOrEmpty(user.PasswordStamp))
+                {
+                    user.PasswordStamp = Guid.NewGuid().ToString("N");
+                    migrated = true;
+                }
+            }
+
+            _cache = users;
+            _cacheWriteTimeUtc = info.LastWriteTimeUtc;
+            _cacheLength = info.Length;
+            if (migrated)
+                SaveUsers(users);
+            return users;
         }
         catch (Exception ex)
         {
+            _cache = null;
             _logger.LogError(ex, "Failed to load users from {Path}", _usersPath);
             return [];
         }
@@ -382,10 +526,25 @@ public class UserService
     private void SaveUsers(List<UserAccount> users)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(_usersPath)!);
-        string json = JsonSerializer.Serialize(users, WriteOptions);
+        List<UserAccount> toWrite = users;
+        if (_protector != null)
+        {
+            toWrite = [.. users.Select(Clone)];
+            foreach (UserAccount user in toWrite)
+            {
+                user.NtHash = _protector.Protect(user.NtHash);
+                user.VmPassword = _protector.Protect(user.VmPassword);
+            }
+        }
+        string json = JsonSerializer.Serialize(toWrite, WriteOptions);
         string tempPath = _usersPath + ".tmp";
         File.WriteAllText(tempPath, json);
-        File.Move(tempPath, _usersPath, true);
+        AtomicFile.Replace(tempPath, _usersPath);
+
+        FileInfo info = new FileInfo(_usersPath);
+        _cache = users;
+        _cacheWriteTimeUtc = info.LastWriteTimeUtc;
+        _cacheLength = info.Length;
     }
 
     private static string HashPassword(string password, string salt)
@@ -417,4 +576,11 @@ public class UserService
             .Replace("=", "");
         return raw.Substring(0, Math.Min(32, raw.Length));
     }
+}
+
+public enum UserChangeKind
+{
+    PasswordChanged,
+    Renamed,
+    Deleted,
 }

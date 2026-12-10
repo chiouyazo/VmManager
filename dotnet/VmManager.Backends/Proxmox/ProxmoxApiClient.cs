@@ -86,6 +86,20 @@ public class ProxmoxApiClient
         return body;
     }
 
+    public async Task<string> PostRawAsync(
+        string path,
+        IEnumerable<KeyValuePair<string, string>> formData
+    )
+    {
+        ArgumentNullException.ThrowIfNull(formData);
+        using HttpContent content = new FormUrlEncodedContent(formData);
+        using HttpResponseMessage resp = await _http.PostAsync(path, content);
+        string body = await resp.Content.ReadAsStringAsync();
+        if (!resp.IsSuccessStatusCode)
+            throw new ProxmoxApiException((int)resp.StatusCode, body);
+        return body;
+    }
+
     public async Task PutAsync(string path, Dictionary<string, string> formData)
     {
         using HttpContent content = new FormUrlEncodedContent(formData);

@@ -544,10 +544,12 @@ else
         }
     }
 
-    private void SaveSettings()
+    private async Task SaveSettings()
     {
         try
         {
+            ClaimsPrincipal caller = (await AuthState.GetAuthenticationStateAsync()).User;
+            AppSettings current = SettingsService.Load();
             if (!string.IsNullOrEmpty(_selectedLocale) && LocaleMap.TryGetValue(_selectedLocale, out string? localeId))
                 _settings.DefaultLocale = localeId;
             if (!string.IsNullOrEmpty(_selectedKeyboard) && KeyboardMap.TryGetValue(_selectedKeyboard, out string? keyboardId))
@@ -565,9 +567,24 @@ else
             if (_proxmox.ApiTokenSecret == "********")
                 _proxmox.ApiTokenSecret = _originalApiTokenSecret;
 
-            if (_settings.VmBackend == "Proxmox")
-                _settings.Proxmox = _proxmox;
-            _settings.Monitoring = _monitoring;
+            if (caller.IsInRole("Admin"))
+            {
+                if (_settings.VmBackend == "Proxmox")
+                    _settings.Proxmox = _proxmox;
+                _settings.Monitoring = _monitoring;
+            }
+            else
+            {
+                _settings.Proxmox = current.Proxmox;
+                _settings.Monitoring = current.Monitoring;
+            }
+
+            string? denied = SettingsAccessPolicy.CheckChange(caller, AuthService, current, _settings);
+            if (denied != null)
+            {
+                Snackbar.Add(denied, Severity.Error);
+                return;
+            }
             SettingsService.Save(_settings);
             Snackbar.Add("Settings saved", Severity.Success);
         }

@@ -1,17 +1,60 @@
 using System.Text;
-using VmManager.Backends.Shared;
+using System.Text.RegularExpressions;
+using VmManager.Catalog.Shared;
 
 namespace VmManager.Agent.Services;
 
-public sealed class EnvironmentProvisioner
+public sealed partial class EnvironmentProvisioner
 {
-    private const string GuestDir = @"C:\provision";
-    private readonly ILogger<EnvironmentProvisioner> _logger;
+    public const string GuestDir = @"C:\provision";
 
-    public EnvironmentProvisioner(ILogger<EnvironmentProvisioner> logger)
+    private readonly ILogger<EnvironmentProvisioner> _logger;
+    private readonly GuestShellSelector _selector;
+
+    public EnvironmentProvisioner(
+        ILogger<EnvironmentProvisioner> logger,
+        GuestShellSelector selector
+    )
     {
         ArgumentNullException.ThrowIfNull(logger);
+        ArgumentNullException.ThrowIfNull(selector);
         _logger = logger;
+        _selector = selector;
+    }
+
+    public async Task WaitForGuestAsync(
+        string vmName,
+        string ip,
+        AppSettings settings,
+        TimeSpan timeout,
+        CancellationToken ct
+    )
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+        GuestTarget target = new GuestTarget(
+            vmName,
+            ip,
+            settings.DefaultVmUsername,
+            settings.DefaultVmPassword
+        );
+        DateTime deadline = DateTime.UtcNow + timeout;
+        while (true)
+        {
+            ct.ThrowIfCancellationRequested();
+            try
+            {
+                IGuestShell shell = await _selector.SelectAsync(target, "auto", ct);
+                await shell.RunPowerShellAsync(target, "exit 0", null, null, ct);
+                return;
+            }
+            catch (Exception ex)
+                when (ex is GuestUnavailableException or InvalidOperationException
+                    && DateTime.UtcNow < deadline
+                )
+            {
+                await Task.Delay(3000, ct);
+            }
+        }
     }
 
     public async Task<ProvisionResult> RunAsync(
@@ -29,24 +72,53 @@ public sealed class EnvironmentProvisioner
             ? ""
             : Encoding.UTF8.GetString(Convert.FromBase64String(spec.ScriptBase64));
 
-        string composite = BuildCompositeScript(spec.Files, mainScript);
+        GuestTarget target = new GuestTarget("", ip, username, password);
+        IGuestShell shell = await _selector.SelectAsync(target, "auto", ct);
+
+        await PrepareGuestAsync(shell, target, spec, log, ct);
+
+        if (string.IsNullOrWhiteSpace(mainScript))
+        {
+            log?.Invoke("No provisioning script; files transferred");
+            return new ProvisionResult
+            {
+                Success = true,
+                ExitCode = 0,
+                Output = "",
+            };
+        }
 
         log?.Invoke($"Running provisioning script on {ip} (timeout {spec.TimeoutSeconds}s)");
 
-        using WinRmClient client = new WinRmClient(ip, username, password);
-        Task<WinRmResult> runTask = client.RunPowerShellAsync(composite);
-
+        StringBuilder stdout = new StringBuilder();
+        StringBuilder stderr = new StringBuilder();
         TimeSpan timeout = TimeSpan.FromSeconds(Math.Max(60, spec.TimeoutSeconds));
-        Task completed = await Task.WhenAny(runTask, Task.Delay(timeout, ct));
-        if (completed != runTask)
+        using CancellationTokenSource timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(
+            ct
+        );
+        timeoutCts.CancelAfter(timeout);
+
+        GuestShellResult result;
+        try
         {
-            ct.ThrowIfCancellationRequested();
+            result = await shell.RunPowerShellAsync(
+                target,
+                "$ErrorActionPreference = 'Stop'\nNew-Item -ItemType Directory -Force -Path '"
+                    + GuestDir
+                    + "' | Out-Null\n"
+                    + mainScript,
+                null,
+                (kind, text) => (kind == GuestOutputKind.StdErr ? stderr : stdout).Append(text),
+                timeoutCts.Token
+            );
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
             throw new TimeoutException(
                 $"Provisioning script did not finish within {timeout.TotalSeconds:0}s"
             );
         }
 
-        WinRmResult result = await runTask;
         string output = Combine(result.StdOut, result.StdErr);
 
         if (result.ExitCode == 0)
@@ -61,7 +133,7 @@ public sealed class EnvironmentProvisioner
         }
 
         log?.Invoke($"Provisioning script failed with exit code {result.ExitCode}; gathering logs");
-        string logs = await TryGatherStorkDropLogsAsync(client);
+        string logs = await TryGatherStorkDropLogsAsync(shell, target, ct);
         if (!string.IsNullOrWhiteSpace(logs))
             output += "\n\n===== StorkDrop logs =====\n" + logs;
 
@@ -73,37 +145,81 @@ public sealed class EnvironmentProvisioner
         };
     }
 
-    private static string BuildCompositeScript(
-        IReadOnlyDictionary<string, string> files,
-        string mainScript
+    /// <summary>Resolves a guest path: absolute paths stay, relative ones go below the provision directory.</summary>
+    public static string ResolveGuestPath(string path)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        if (AbsolutePath().IsMatch(path))
+            return path;
+
+        string relative = path.Replace('/', '\\').TrimStart('\\');
+        if (relative.Split('\\').Any(part => part == ".."))
+            throw new ArgumentException($"Invalid guest path '{path}'.");
+        return GuestDir + "\\" + relative;
+    }
+
+    private async Task PrepareGuestAsync(
+        IGuestShell shell,
+        GuestTarget target,
+        EnvironmentProvisionSpec spec,
+        Action<string>? log,
+        CancellationToken ct
     )
     {
-        StringBuilder sb = new StringBuilder();
-        sb.AppendLine("$ErrorActionPreference = 'Stop'");
-        sb.AppendLine($"New-Item -ItemType Directory -Force -Path '{GuestDir}' | Out-Null");
-
-        foreach ((string relPath, string content) in files)
+        foreach ((string relPath, string content) in spec.Files)
         {
             string safeName = Path.GetFileName(relPath);
             if (string.IsNullOrWhiteSpace(safeName))
                 continue;
-            string b64 = Convert.ToBase64String(Encoding.UTF8.GetBytes(content ?? ""));
-            string target = GuestDir + "\\" + safeName;
-            sb.AppendLine(
-                $"[IO.File]::WriteAllBytes('{target}', [Convert]::FromBase64String('{b64}'))"
+            await UploadAsync(
+                shell,
+                target,
+                GuestDir + "\\" + safeName,
+                Encoding.UTF8.GetBytes(content ?? ""),
+                ct
             );
         }
 
-        if (!string.IsNullOrWhiteSpace(mainScript))
+        foreach ((string path, string base64) in spec.BinaryFiles)
         {
-            sb.AppendLine();
-            sb.AppendLine(mainScript);
+            byte[] bytes = Convert.FromBase64String(base64);
+            string guestPath = ResolveGuestPath(path);
+            log?.Invoke($"Uploading {guestPath} ({bytes.Length} bytes)");
+            await UploadAsync(shell, target, guestPath, bytes, ct);
         }
-
-        return sb.ToString();
     }
 
-    private async Task<string> TryGatherStorkDropLogsAsync(WinRmClient client)
+    private async Task UploadAsync(
+        IGuestShell shell,
+        GuestTarget target,
+        string guestPath,
+        byte[] bytes,
+        CancellationToken ct
+    )
+    {
+        int chunk = Math.Min(shell.MaxChunkBytes, GuestFileService.DefaultChunkBytes);
+        long position = 0;
+        int sent = 0;
+        do
+        {
+            int count = Math.Min(chunk, bytes.Length - sent);
+            position = await GuestFileService.WriteChunkAsync(
+                shell,
+                target,
+                guestPath,
+                position,
+                bytes.AsMemory(sent, count),
+                ct
+            );
+            sent += count;
+        } while (sent < bytes.Length);
+    }
+
+    private async Task<string> TryGatherStorkDropLogsAsync(
+        IGuestShell shell,
+        GuestTarget target,
+        CancellationToken ct
+    )
     {
         const string script =
             @"$out = @()
@@ -117,10 +233,10 @@ if (Test-Path $logDir) {
 $out -join [Environment]::NewLine";
         try
         {
-            WinRmResult r = await client.RunPowerShellAsync(script);
+            GuestShellResult r = await shell.RunPowerShellAsync(target, script, null, null, ct);
             return r.StdOut;
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             _logger.LogWarning(ex, "Failed to gather StorkDrop logs from guest");
             return "";
@@ -133,4 +249,7 @@ $out -join [Environment]::NewLine";
             return stdout ?? "";
         return (stdout ?? "") + "\n[stderr]\n" + stderr;
     }
+
+    [GeneratedRegex(@"^([A-Za-z]:[\\/]|\\\\)")]
+    private static partial Regex AbsolutePath();
 }

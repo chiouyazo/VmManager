@@ -73,7 +73,7 @@ public class StaleVmReminderService : BackgroundService
                 string vmList = string.Join(
                     "",
                     kvp.Value.Select(v =>
-                        $"<li><b>{v.Name}</b> (created {v.CreatedAt:yyyy-MM-dd}, {(int)(DateTime.UtcNow - v.CreatedAt).TotalDays} days ago)</li>"
+                        $"<li><b>{PublicUrl.Encode(v.Name)}</b> (created {v.CreatedAt:yyyy-MM-dd}, {(int)(DateTime.UtcNow - v.CreatedAt).TotalDays} days ago)</li>"
                     )
                 );
 

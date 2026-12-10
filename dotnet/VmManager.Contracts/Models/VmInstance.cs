@@ -27,6 +27,12 @@ public class VmInstance
     public List<string> SharedWith { get; set; } = [];
     public HashSet<string> EffectivePermissions { get; set; } = [];
 
+    public Dictionary<string, string> Labels { get; set; } =
+        new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+    public DateTime? ExpiresAt { get; set; }
+    public List<VmEndpoint> Endpoints { get; set; } = [];
+
     public bool IsRunning => string.Equals(State, "Running", StringComparison.OrdinalIgnoreCase);
     public bool IsOff => string.Equals(State, "Off", StringComparison.OrdinalIgnoreCase);
 }

@@ -33,6 +33,15 @@ public static class Permission
 
     public const string TestEnvManage = "testenv.manage";
 
+    public const string VmExec = "vm.exec";
+    public const string VmFiles = "vm.files";
+    public const string VmTunnel = "vm.tunnel";
+
+    public const string PoolManage = "pool.manage";
+    public const string PoolClaim = "pool.claim";
+    public const string ProfileManage = "profile.manage";
+    public const string WebhookManage = "webhook.manage";
+
     public const string UsersManage = "users.manage";
 
     public const string MonitoringView = "monitoring.view";
@@ -66,23 +75,20 @@ public static class Permission
         SettingsEditScripts,
         RdpConnect,
         TestEnvManage,
+        VmExec,
+        VmFiles,
+        VmTunnel,
+        PoolManage,
+        PoolClaim,
+        ProfileManage,
+        WebhookManage,
         UsersManage,
         MonitoringView,
         MonitoringManage,
     ];
 
     public static HashSet<string> DefaultUser { get; } =
-    [
-        VmViewOwn,
-        VmStart,
-        VmStop,
-        VmCreate,
-        SnapshotCreate,
-        CatalogBrowse,
-        SettingsView,
-        RdpConnect,
-        TestEnvManage,
-    ];
+    [VmViewOwn, VmStart, VmStop, VmCreate, SnapshotCreate, CatalogBrowse, SettingsView, RdpConnect];
 
     public static HashSet<string> Shareable { get; } =
     [VmStart, VmStop, VmReset, RdpConnect, SnapshotCreate, SnapshotRestore];

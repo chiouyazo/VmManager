@@ -6,4 +6,5 @@ public enum ProvisionStatus
     Reused,
     Conflict,
     BadRequest,
+    Forbidden,
 }

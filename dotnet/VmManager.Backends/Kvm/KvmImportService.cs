@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.RegularExpressions;
 using Microsoft.Extensions.Logging;
+using VmManager.Backends.Shared;
 using VmManager.Contracts.Interfaces;
 
 namespace VmManager.Backends.Kvm;
@@ -36,6 +37,7 @@ public class KvmImportService
         CancellationToken cancellationToken = default
     )
     {
+        extractedFolder = ExtractedFolderGuard.Require(extractedFolder, localVmPath);
         _logger.LogInformation(
             "Importing VM {VmName} from {Folder} (Memory={MemoryMb}MB, CPU={CpuCount})",
             vmName ?? "auto",

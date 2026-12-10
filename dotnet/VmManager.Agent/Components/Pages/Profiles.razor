@@ -1,0 +1,114 @@
+@page "/profiles"
+@attribute [Authorize(Policy = Permission.ProfileManage)]
+@inject ShellProfileService ProfileSvc
+@inject IDialogService DialogService
+@inject ISnackbar Snackbar
+
+<MudStack Row="true" AlignItems="AlignItems.Center" Class="mb-4">
+    <MudText Typo="Typo.h5" Class="py-2">Shell Profiles</MudText>
+    <MudSpacer />
+    <MudButton Variant="Variant.Filled" Color="Color.Primary"
+               StartIcon="@Icons.Material.Filled.Add" OnClick="Create">
+        New Profile
+    </MudButton>
+    <MudIconButton Icon="@Icons.Material.Filled.Refresh" OnClick="Load" />
+</MudStack>
+
+<MudAlert Severity="Severity.Info" Dense="true" Class="mb-4">
+    A profile defines a program that can be opened over RDP instead of a full desktop. Users only see the
+    profiles they are allowed to use for a VM (roles, users and required VM labels).
+</MudAlert>
+
+@if (_profiles.Count == 0)
+{
+    <div class="empty-state">
+        <MudIcon Icon="@Icons.Material.Filled.Apps" />
+        <MudText Typo="Typo.h6" Color="Color.Secondary">No profiles</MudText>
+    </div>
+}
+else
+{
+    <MudSimpleTable Dense="true" Hover="true">
+        <thead>
+            <tr>
+                <th>Name</th>
+                <th>Mode</th>
+                <th>Program</th>
+                <th>Allowed</th>
+                <th>Required labels</th>
+                <th></th>
+            </tr>
+        </thead>
+        <tbody>
+            @foreach (ShellProfile profile in _profiles)
+            {
+                <tr>
+                    <td>@profile.Name <MudText Typo="Typo.caption" Color="Color.Secondary">@profile.Id</MudText></td>
+                    <td>@profile.Mode@(profile.Enabled ? "" : " (disabled)")</td>
+                    <td><code>@profile.Program @profile.Arguments</code></td>
+                    <td>@(profile.AllowedRoles.Count + profile.AllowedUsers.Count == 0 ? "everyone" : string.Join(", ", profile.AllowedRoles.Concat(profile.AllowedUsers)))</td>
+                    <td>@LabelText.Format(profile.RequiredLabels)</td>
+                    <td>
+                        <MudIconButton Icon="@Icons.Material.Filled.Edit" Size="Size.Small" OnClick="() => Edit(profile)" />
+                        <MudIconButton Icon="@Icons.Material.Filled.Delete" Size="Size.Small" Color="Color.Error"
+                                       OnClick="() => Delete(profile)" />
+                    </td>
+                </tr>
+            }
+        </tbody>
+    </MudSimpleTable>
+}
+
+@code {
+    private List<ShellProfile> _profiles = new List<ShellProfile>();
+
+    protected override void OnInitialized() => Load();
+
+    private void Load() => _profiles = ProfileSvc.GetAll();
+
+    private Task Create() => ShowEditor(new ShellProfile(), true);
+
+    private Task Edit(ShellProfile profile) => ShowEditor(profile, false);
+
+    private async Task ShowEditor(ShellProfile profile, bool create)
+    {
+        DialogParameters<DialogEditProfile> parameters = new DialogParameters<DialogEditProfile>
+        {
+            { x => x.Profile, profile },
+            { x => x.IsNew, create },
+        };
+        IDialogReference dialog = await DialogService.ShowAsync<DialogEditProfile>(
+            create ? "New profile" : "Edit " + profile.Name, parameters,
+            new DialogOptions { MaxWidth = MaxWidth.Medium, FullWidth = true });
+        DialogResult? result = await dialog.Result;
+        if (result is not { Canceled: false, Data: ShellProfile edited })
+            return;
+
+        try
+        {
+            ProfileSvc.Save(edited, create);
+            Snackbar.Add("Profile saved", Severity.Success);
+            Load();
+        }
+        catch (ShellProfileException ex)
+        {
+            Snackbar.Add(ex.Message, Severity.Warning);
+        }
+    }
+
+    private async Task Delete(ShellProfile profile)
+    {
+        DialogParameters<DialogConfirm> parameters = new DialogParameters<DialogConfirm>
+        {
+            { x => x.Message, $"Delete profile '{profile.Name}'?" },
+            { x => x.ConfirmText, "Delete" },
+        };
+        IDialogReference dialog = await DialogService.ShowAsync<DialogConfirm>("Delete profile", parameters);
+        DialogResult? result = await dialog.Result;
+        if (result?.Canceled ?? true)
+            return;
+
+        ProfileSvc.Delete(profile.Id);
+        Load();
+    }
+}

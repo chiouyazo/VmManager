@@ -1,9 +1,12 @@
 using System.Text.Json;
 using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Components.Authorization;
+using Microsoft.AspNetCore.Cors.Infrastructure;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.HttpOverrides;
+using Microsoft.AspNetCore.SignalR;
 using MudBlazor.Services;
 using Serilog;
 using VmManager.Agent.Auth;
@@ -13,6 +16,7 @@ using VmManager.Agent.Endpoints;
 using VmManager.Agent.Hubs;
 using VmManager.Agent.Services;
 using VmManager.Agent.Services.Rdp;
+using VmManager.Backends.Shared;
 
 namespace VmManager.Agent;
 
@@ -78,11 +82,7 @@ public static class AgentHost
         builder.Services.AddCatalogServices();
         builder.Services.AddAgentServices(vmBackend);
 
-        string dataProtectionDir = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-            "VmManager",
-            "keys"
-        );
+        string dataProtectionDir = Path.Combine(AppPaths.DefaultDataDir, "keys");
         builder
             .Services.AddDataProtection()
             .SetApplicationName("VmManager")
@@ -97,6 +97,9 @@ public static class AgentHost
                 {
                     options.ForwardDefaultSelector = context =>
                     {
+                        if (Features.Tokens.BearerTokenReader.TryRead(context.Request, out _))
+                            return AuthSchemes.Bearer;
+
                         bool hasBasicHeader =
                             context
                                 .Request.Headers.Authorization.FirstOrDefault()
@@ -113,13 +116,17 @@ public static class AgentHost
                 AuthSchemes.Basic,
                 null
             )
+            .AddScheme<AuthenticationSchemeOptions, Features.Tokens.BearerAuthenticationHandler>(
+                AuthSchemes.Bearer,
+                null
+            )
             .AddCookie(
                 AuthSchemes.Cookie,
                 options =>
                 {
                     options.Cookie.Name = AuthSchemes.CookieName;
                     options.Cookie.HttpOnly = true;
-                    options.Cookie.SameSite = SameSiteMode.Lax;
+                    options.Cookie.SameSite = SameSiteMode.Strict;
                     options.Cookie.SecurePolicy = CookieSecurePolicy.SameAsRequest;
                     options.ExpireTimeSpan = TimeSpan.FromDays(14);
                     options.SlidingExpiration = true;
@@ -165,6 +172,22 @@ public static class AgentHost
                     policy => policy.AddRequirements(new PermissionRequirement(permission))
                 );
             }
+
+            options.AddPolicy(
+                AuthPolicies.VmViewAny,
+                policy =>
+                    policy.RequireAssertion(context =>
+                        context.User.IsInRole("Admin")
+                        || context.User.HasClaim(
+                            Permission.PermissionClaimType,
+                            Permission.VmViewOwn
+                        )
+                        || context.User.HasClaim(
+                            Permission.PermissionClaimType,
+                            Permission.VmViewAll
+                        )
+                    )
+            );
         });
 
         builder.Services.AddControllers().AddApplicationPart(typeof(AgentHost).Assembly);
@@ -183,32 +206,88 @@ public static class AgentHost
             if (File.Exists(xmlFile))
                 options.IncludeXmlComments(xmlFile);
         });
-        builder.Services.AddCors(options =>
-        {
-            options.AddDefaultPolicy(policy =>
-            {
-                policy
-                    .SetIsOriginAllowed(_ => true)
-                    .AllowAnyMethod()
-                    .AllowAnyHeader()
-                    .AllowCredentials();
-            });
-        });
+        builder.Services.AddCors();
+        builder
+            .Services.AddOptions<CorsOptions>()
+            .Configure<SettingsService>(
+                (options, settings) =>
+                    options.AddDefaultPolicy(policy =>
+                        policy
+                            .SetIsOriginAllowed(origin =>
+                                OriginPolicy.IsConfiguredOrigin(
+                                    origin,
+                                    settings.Load().EffectiveSecurity
+                                )
+                            )
+                            .AllowAnyMethod()
+                            .AllowAnyHeader()
+                            .AllowCredentials()
+                    )
+            );
+        builder
+            .Services.AddOptions<CookieAuthenticationOptions>(AuthSchemes.Cookie)
+            .Configure<SettingsService>(
+                (options, settings) =>
+                    options.Cookie.SecurePolicy = settings.Load().EffectiveSecurity.RequireHttps
+                        ? CookieSecurePolicy.Always
+                        : CookieSecurePolicy.SameAsRequest
+            );
+        builder
+            .Services.AddOptions<ForwardedHeadersOptions>()
+            .Configure<SettingsService>(
+                (options, settings) =>
+                {
+                    options.ForwardedHeaders =
+                        ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
+                    foreach (string entry in settings.Load().EffectiveSecurity.KnownProxies)
+                    {
+                        string trimmed = entry.Trim();
+                        if (
+                            System.Net.IPNetwork.TryParse(trimmed, out System.Net.IPNetwork network)
+                        )
+                        {
+                            if (trimmed.Contains('/'))
+                                options.KnownIPNetworks.Add(network);
+                            else
+                                options.KnownProxies.Add(network.BaseAddress);
+                        }
+                    }
+                }
+            );
+        builder.Services.AddSingleton<IUserIdProvider, NameUserIdProvider>();
 
         Log.Information("AgentHost: building app");
         WebApplication app = builder.Build();
 
         rdpHandler = app.Services.GetRequiredService<RdpCredSspConnectionHandler>();
 
-        app.UseForwardedHeaders(
-            new ForwardedHeadersOptions
+        SettingsService settingsService = app.Services.GetRequiredService<SettingsService>();
+        GuestNetworkPolicy.Configure(() => settingsService.Load().EffectiveSecurity);
+        DataDirectoryHardener.Harden(AppPaths.DefaultDataDir);
+
+        app.UseForwardedHeaders();
+        app.UseMiddleware<HttpsEnforcementMiddleware>();
+        app.UseCors();
+        app.UseWebSockets(new WebSocketOptions { KeepAliveInterval = TimeSpan.FromSeconds(30) });
+        app.UseMiddleware<WebSocketOriginMiddleware>();
+        app.UseAuthentication();
+        app.Use(
+            async (context, next) =>
             {
-                ForwardedHeaders =
-                    ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto,
+                if (
+                    context.Items.TryGetValue(
+                        Auth.BasicAuthenticationHandler.ThrottledItem,
+                        out object? seconds
+                    ) && seconds is int retry
+                )
+                {
+                    context.Response.StatusCode = StatusCodes.Status429TooManyRequests;
+                    context.Response.Headers.RetryAfter = retry.ToString();
+                    return;
+                }
+                await next();
             }
         );
-        app.UseCors();
-        app.UseAuthentication();
         app.UseMiddleware<Auth.MustChangePasswordMiddleware>();
         app.UseAuthorization();
         app.UseAntiforgery();
@@ -242,11 +321,12 @@ public static class AgentHost
         app.UseSwagger();
         app.UseSwaggerUI();
         app.MapControllers();
-        app.MapHub<ProgressHub>("/hubs/progress");
+        app.MapHub<ProgressHub>("/hubs/progress").RequireAuthorization();
         app.MapAuthEndpoints();
         app.MapHealthChecks("/health").AllowAnonymous();
         app.MapRdpEndpoints();
         app.MapPrometheusEndpoints();
+        app.MapPoolMetrics();
         app.MapRazorComponents<App>().AddInteractiveServerRenderMode().AllowAnonymous();
 
         int rdpProxyPort = builder.Configuration.GetValue("VmManager:RdpProxyPort", 13389);
@@ -286,11 +366,7 @@ public static class AgentHost
 
     private static string? ReadVmBackendFromSettings()
     {
-        string settingsPath = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-            "VmManager",
-            "settings.json"
-        );
+        string settingsPath = Path.Combine(AppPaths.DefaultDataDir, "settings.json");
         if (!File.Exists(settingsPath))
             return null;
 

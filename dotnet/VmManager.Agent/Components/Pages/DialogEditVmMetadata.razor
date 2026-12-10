@@ -1,0 +1,72 @@
+@using System.Security.Claims
+@inject VmMetadataService Metadata
+@inject BasicAuthStateProvider AuthState
+@inject ISnackbar Snackbar
+
+<MudDialog>
+    <DialogContent>
+        <MudTextField @bind-Value="_labels" Label="Labels (key=value, comma separated)" Class="mb-2"
+                      HelperText="Labels starting with vmm. are managed by the agent and kept as they are." />
+        <MudNumericField T="int?" @bind-Value="_ttlMinutes" Label="Delete the VM after (minutes)" Min="1"
+                         HelperText="@(_expiresAt == null ? "No TTL set." : "Currently expires " + _expiresAt.Value.ToLocalTime().ToString("yyyy-MM-dd HH:mm"))" />
+        @if (_expiresAt != null)
+        {
+            <MudCheckBox T="bool" @bind-Value="_clearTtl" Label="Remove the TTL" />
+        }
+        <MudTextField @bind-Value="_endpoints" Label="Named endpoints (name:port/protocol, comma separated)" Class="mt-2"
+                      HelperText="For example rdp:3389, sql:1433, api:8080/tcp." />
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="Cancel">Cancel</MudButton>
+        <MudButton Color="Color.Primary" Variant="Variant.Filled" OnClick="Save">Save</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter]
+    private IMudDialogInstance MudDialog { get; set; } = default!;
+
+    [Parameter]
+    public string VmName { get; set; } = "";
+
+    private string _labels = "";
+    private string _endpoints = "";
+    private int? _ttlMinutes;
+    private bool _clearTtl;
+    private DateTime? _expiresAt;
+
+    protected override void OnInitialized()
+    {
+        VmMetadata current = Metadata.Get(VmName);
+        _labels = LabelText.Format(current.Labels.Where(l => !VmLabels.IsSystem(l.Key)));
+        _endpoints = LabelText.FormatEndpoints(current.Endpoints);
+        _expiresAt = current.ExpiresAt;
+    }
+
+    private void Cancel() => MudDialog.Cancel();
+
+    private async Task Save()
+    {
+        ClaimsPrincipal user = (await AuthState.GetAuthenticationStateAsync()).User;
+        try
+        {
+            Metadata.Update(
+                VmName,
+                new UpdateVmMetadataRequest
+                {
+                    Labels = LabelText.Parse(_labels),
+                    MergeLabels = false,
+                    TtlMinutes = _ttlMinutes,
+                    ClearTtl = _clearTtl,
+                },
+                user
+            );
+            Metadata.SetEndpoints(VmName, LabelText.ParseEndpoints(_endpoints));
+            MudDialog.Close(DialogResult.Ok(true));
+        }
+        catch (Exception ex) when (ex is VmMetadataException or FormatException)
+        {
+            Snackbar.Add(ex.Message, Severity.Warning);
+        }
+    }
+}

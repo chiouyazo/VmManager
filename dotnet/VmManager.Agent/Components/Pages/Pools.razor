@@ -1,0 +1,197 @@
+@page "/pools"
+@using System.Security.Claims
+@attribute [Authorize]
+@inject PoolService PoolSvc
+@inject TemplateService TemplateSvc
+@inject ShellProfileService ProfileSvc
+@inject BasicAuthStateProvider AuthState
+@inject AuthorizationService AuthService
+@inject IDialogService DialogService
+@inject ISnackbar Snackbar
+@implements IDisposable
+
+<MudStack Row="true" AlignItems="AlignItems.Center" Class="mb-4">
+    <MudText Typo="Typo.h5" Class="py-2">Warm Pools</MudText>
+    <MudSpacer />
+    @if (_canManage)
+    {
+        <MudButton Variant="Variant.Filled" Color="Color.Primary"
+                   StartIcon="@Icons.Material.Filled.Add" OnClick="ShowCreate">
+            New Pool
+        </MudButton>
+    }
+    <MudIconButton Icon="@Icons.Material.Filled.Refresh" OnClick="Load" />
+</MudStack>
+
+@if (_pools.Count == 0)
+{
+    <div class="empty-state">
+        <MudIcon Icon="@Icons.Material.Filled.Whatshot" />
+        <MudText Typo="Typo.h6" Color="Color.Secondary">No pools</MudText>
+        <MudText Typo="Typo.body2" Color="Color.Secondary">
+            A pool keeps ready VMs waiting so they can be claimed without a boot delay.
+        </MudText>
+    </div>
+}
+else
+{
+    <MudGrid>
+        @foreach (PoolDefinition pool in _pools)
+        {
+            PoolMetrics metrics = _metrics.GetValueOrDefault(pool.Id) ?? new PoolMetrics();
+            <MudItem xs="12" md="6">
+                <MudCard Elevation="2">
+                    <MudCardHeader>
+                        <MudStack Spacing="0">
+                            <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2">
+                                <MudText Typo="Typo.body1" Style="font-weight: 600;">@pool.Name</MudText>
+                                <MudChip T="string" Size="Size.Small" Color="@(pool.Enabled ? Color.Success : Color.Default)">
+                                    @(pool.Enabled ? "Enabled" : "Disabled")
+                                </MudChip>
+                            </MudStack>
+                            <MudText Typo="Typo.caption" Color="Color.Secondary">
+                                @pool.Id | @(string.IsNullOrWhiteSpace(pool.Template) ? "image " + pool.Image : "template " + pool.Template)
+                                | @pool.MemoryMb MB | @pool.CpuCount vCPU
+                            </MudText>
+                        </MudStack>
+                        <MudSpacer />
+                        <MudMenu Icon="@Icons.Material.Filled.MoreVert" Size="Size.Small">
+                            @if (_canClaim)
+                            {
+                                <MudMenuItem OnClick="() => Claim(pool)">Claim a VM</MudMenuItem>
+                            }
+                            @if (_canManage)
+                            {
+                                <MudMenuItem OnClick="() => Replenish(pool)">Replenish now</MudMenuItem>
+                                <MudMenuItem OnClick="() => Edit(pool)">Edit</MudMenuItem>
+                                <MudMenuItem OnClick="() => Delete(pool)">Delete</MudMenuItem>
+                            }
+                        </MudMenu>
+                    </MudCardHeader>
+                    <MudCardContent>
+                        <MudStack Row="true" Spacing="1" Wrap="Wrap.Wrap">
+                            <MudChip T="string" Size="Size.Small" Color="Color.Success" Variant="Variant.Filled">
+                                Ready @metrics.Ready / @metrics.Target
+                            </MudChip>
+                            <MudChip T="string" Size="Size.Small" Color="Color.Info" Variant="Variant.Outlined">Warming @metrics.Warming</MudChip>
+                            <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">Claimed @metrics.Claimed</MudChip>
+                            @if (metrics.WarmFailures > 0)
+                            {
+                                <MudChip T="string" Size="Size.Small" Color="Color.Error" Variant="Variant.Outlined">Failures @metrics.WarmFailures</MudChip>
+                            }
+                        </MudStack>
+                        <MudText Typo="Typo.caption" Color="Color.Secondary" Class="mt-2">
+                            Claims @metrics.TotalClaims (@metrics.ClaimsFromStock from stock, @metrics.ClaimsTimedOut timed out)
+                            | avg wait @metrics.AverageWaitMs.ToString("0") ms | avg warm-up @metrics.AverageWarmSeconds.ToString("0.0") s
+                        </MudText>
+                        @if (!string.IsNullOrEmpty(metrics.LastError))
+                        {
+                            <MudAlert Severity="Severity.Error" Dense="true" Class="mt-2">@metrics.LastError</MudAlert>
+                        }
+                    </MudCardContent>
+                </MudCard>
+            </MudItem>
+        }
+    </MudGrid>
+}
+
+@code {
+    private List<PoolDefinition> _pools = new List<PoolDefinition>();
+    private Dictionary<string, PoolMetrics> _metrics = new Dictionary<string, PoolMetrics>();
+    private ClaimsPrincipal _user = new ClaimsPrincipal();
+    private bool _canManage;
+    private bool _canClaim;
+    private Timer? _timer;
+
+    protected override async Task OnInitializedAsync()
+    {
+        _user = (await AuthState.GetAuthenticationStateAsync()).User;
+        _canManage = AuthService.HasPermission(_user, Permission.PoolManage);
+        _canClaim = AuthService.HasPermission(_user, Permission.PoolClaim);
+        Load();
+        _timer = new Timer(_ => InvokeAsync(() => { Load(); StateHasChanged(); }), null,
+            TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(5));
+    }
+
+    private void Load()
+    {
+        _pools = PoolSvc.List();
+        _metrics = _pools.ToDictionary(p => p.Id, p => PoolSvc.GetMetrics(p.Id));
+    }
+
+    private async Task ShowCreate() => await ShowEditor(new PoolDefinition(), true);
+
+    private async Task Edit(PoolDefinition pool) => await ShowEditor(pool, false);
+
+    private async Task ShowEditor(PoolDefinition pool, bool create)
+    {
+        DialogParameters<DialogEditPool> parameters = new DialogParameters<DialogEditPool>
+        {
+            { x => x.Pool, pool },
+            { x => x.IsNew, create },
+            { x => x.TemplateNames, TemplateSvc.List().Select(t => t.Name).ToList() },
+            { x => x.ProfileIds, ProfileSvc.GetAll().Select(p => p.Id).ToList() },
+        };
+        IDialogReference dialog = await DialogService.ShowAsync<DialogEditPool>(
+            create ? "New pool" : "Edit pool " + pool.Name, parameters, new DialogOptions { MaxWidth = MaxWidth.Medium, FullWidth = true });
+        DialogResult? result = await dialog.Result;
+        if (result is not { Canceled: false, Data: PoolDefinition edited })
+            return;
+
+        try
+        {
+            PoolSvc.Save(edited, create);
+            Snackbar.Add("Pool saved", Severity.Success);
+            Load();
+        }
+        catch (PoolException ex)
+        {
+            Snackbar.Add(ex.Message, Severity.Warning);
+        }
+    }
+
+    private async Task Claim(PoolDefinition pool)
+    {
+        DialogParameters<DialogClaimPool> parameters = new DialogParameters<DialogClaimPool>();
+        IDialogReference dialog = await DialogService.ShowAsync<DialogClaimPool>($"Claim from {pool.Name}", parameters);
+        DialogResult? result = await dialog.Result;
+        if (result is not { Canceled: false, Data: ClaimPoolRequest request })
+            return;
+
+        try
+        {
+            ClaimPoolResponse claimed = await PoolSvc.ClaimAsync(pool.Id, request, _user, CancellationToken.None);
+            Snackbar.Add($"Claimed {claimed.VmName} ({claimed.IpAddress ?? "no IP yet"})", Severity.Success);
+            Load();
+        }
+        catch (Exception ex) when (ex is PoolException or TemplateException)
+        {
+            Snackbar.Add(ex.Message, Severity.Warning);
+        }
+    }
+
+    private void Replenish(PoolDefinition pool)
+    {
+        PoolSvc.RequestReplenish();
+        Snackbar.Add("Replenishing " + pool.Name, Severity.Info);
+    }
+
+    private async Task Delete(PoolDefinition pool)
+    {
+        DialogParameters<DialogConfirm> parameters = new DialogParameters<DialogConfirm>
+        {
+            { x => x.Message, $"Delete pool '{pool.Name}' and its idle VMs? Claimed VMs are kept." },
+            { x => x.ConfirmText, "Delete" },
+        };
+        IDialogReference dialog = await DialogService.ShowAsync<DialogConfirm>("Delete pool", parameters);
+        DialogResult? result = await dialog.Result;
+        if (result?.Canceled ?? true)
+            return;
+
+        await PoolSvc.DeleteAsync(pool.Id, true);
+        Snackbar.Add("Pool deleted", Severity.Success);
+        Load();
+    }
+
+    public void Dispose() => _timer?.Dispose();
+}

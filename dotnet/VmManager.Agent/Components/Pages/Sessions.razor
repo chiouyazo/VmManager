@@ -1,7 +1,7 @@
 @page "/sessions"
 @using System.Security.Claims
 @using VmManager.Agent.Services
-@attribute [Authorize]
+@attribute [Authorize(Policy = Permission.UsersManage)]
 @inject RdpSessionStore SessionStore
 @inject BasicAuthStateProvider AuthState
 @inject AuthorizationService AuthService

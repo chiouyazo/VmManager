@@ -14,6 +14,8 @@ public class UsersController : ControllerBase
     private readonly VmSharingService _sharingService;
     private readonly QuotaService _quotaService;
     private readonly EmailService _emailService;
+    private readonly SettingsService _settingsService;
+    private readonly AuthorizationService _authorization;
     private readonly ILogger<UsersController> _logger;
 
     public UsersController(
@@ -21,6 +23,8 @@ public class UsersController : ControllerBase
         VmSharingService sharingService,
         QuotaService quotaService,
         EmailService emailService,
+        SettingsService settingsService,
+        AuthorizationService authorization,
         ILogger<UsersController> logger
     )
     {
@@ -28,13 +32,20 @@ public class UsersController : ControllerBase
         ArgumentNullException.ThrowIfNull(sharingService);
         ArgumentNullException.ThrowIfNull(quotaService);
         ArgumentNullException.ThrowIfNull(emailService);
+        ArgumentNullException.ThrowIfNull(settingsService);
+        ArgumentNullException.ThrowIfNull(authorization);
         ArgumentNullException.ThrowIfNull(logger);
+        _settingsService = settingsService;
+        _authorization = authorization;
         _userService = userService;
         _sharingService = sharingService;
         _quotaService = quotaService;
         _emailService = emailService;
         _logger = logger;
     }
+
+    private bool IsProtectedAdminTarget(string username) =>
+        !User.IsInRole("Admin") && _userService.GetByUsername(username)?.IsAdmin == true;
 
     [HttpGet]
     [ProducesResponseType(typeof(List<AuthenticatedUser>), 200)]
@@ -62,8 +73,14 @@ public class UsersController : ControllerBase
     {
         if (string.IsNullOrWhiteSpace(request.Username))
             return BadRequest(new { error = "Username is required" });
-        if (string.IsNullOrWhiteSpace(request.Password))
-            return BadRequest(new { error = "Password is required" });
+        string? passwordError = PasswordPolicy.Validate(
+            request.Password,
+            _settingsService.Load().EffectiveSecurity
+        );
+        if (passwordError != null)
+            return BadRequest(new { error = passwordError });
+        if (request.IsAdmin && !User.IsInRole("Admin"))
+            return Forbid();
 
         try
         {
@@ -102,6 +119,8 @@ public class UsersController : ControllerBase
         string currentUser = User.Identity?.Name ?? "";
         if (string.Equals(username, currentUser, StringComparison.OrdinalIgnoreCase))
             return BadRequest(new { error = "Cannot delete your own account" });
+        if (IsProtectedAdminTarget(username))
+            return Forbid();
 
         try
         {
@@ -123,11 +142,21 @@ public class UsersController : ControllerBase
         [FromBody] UpdatePermissionsRequest request
     )
     {
+        if (
+            IsProtectedAdminTarget(username) || (request.IsAdmin == true && !User.IsInRole("Admin"))
+        )
+            return Forbid();
+
         try
         {
             HashSet<string> validPermissions = request
                 .Permissions.Where(p => Permission.All.Contains(p))
                 .ToHashSet();
+            if (
+                !User.IsInRole("Admin")
+                && validPermissions.Any(p => !_authorization.HasPermission(User, p))
+            )
+                return Forbid();
 
             _userService.UpdatePermissions(username, validPermissions);
             if (request.IsAdmin.HasValue)
@@ -147,6 +176,8 @@ public class UsersController : ControllerBase
     {
         if (string.IsNullOrWhiteSpace(request.NewUsername))
             return BadRequest(new { error = "New username is required" });
+        if (IsProtectedAdminTarget(username))
+            return Forbid();
 
         UserAccount? user = _userService.GetByUsername(username);
         if (user != null && !user.IsAdmin && !EmailValidator.IsValid(request.NewUsername))
@@ -168,8 +199,14 @@ public class UsersController : ControllerBase
     [ProducesResponseType(400)]
     public IActionResult ResetPassword(string username, [FromBody] ChangePasswordRequest request)
     {
-        if (string.IsNullOrWhiteSpace(request.NewPassword))
-            return BadRequest(new { error = "Password cannot be empty" });
+        string? passwordError = PasswordPolicy.Validate(
+            request.NewPassword,
+            _settingsService.Load().EffectiveSecurity
+        );
+        if (passwordError != null)
+            return BadRequest(new { error = passwordError });
+        if (IsProtectedAdminTarget(username))
+            return Forbid();
 
         try
         {
@@ -202,15 +239,17 @@ public class UsersController : ControllerBase
         _userService.ChangePassword(username, tempPassword);
         _userService.SetMustChangePassword(username, true);
 
-        string loginUrl = $"{Request.Scheme}://{Request.Host}/login";
+        string loginUrl =
+            PublicUrl.Resolve(_settingsService.Load(), $"{Request.Scheme}://{Request.Host}")
+            + "/login";
 
         string body =
             $@"
 <h2>Welcome to VmManager</h2>
 <p>An account has been created for you.</p>
-<p><b>Username:</b> {user.Username}<br/>
-<b>Temporary Password:</b> <code>{tempPassword}</code></p>
-<p><a href=""{loginUrl}"">Login here to change your password</a></p>
+<p><b>Username:</b> {PublicUrl.Encode(user.Username)}<br/>
+<b>Temporary Password:</b> <code>{PublicUrl.Encode(tempPassword)}</code></p>
+<p><a href=""{PublicUrl.Encode(loginUrl)}"">Login here to change your password</a></p>
 <p>You will be required to change your password on first login.</p>";
 
         await _emailService.SendAsync(email, "VmManager Invitation", body);

@@ -6,7 +6,7 @@ namespace VmManager.Agent.Controllers;
 
 [ApiController]
 [Route("api/vms/{vmName}/sharing")]
-[Authorize]
+[Authorize(Policy = AuthPolicies.VmViewAny)]
 public class VmSharingController : ControllerBase
 {
     private readonly VmSharingService _sharingService;
@@ -106,8 +106,8 @@ public class VmSharingController : ControllerBase
             string body =
                 $@"
 <h2>VM Shared With You</h2>
-<p><b>{owner}</b> has shared the VM <b>{vmName}</b> with you.</p>
-<p>Granted permissions: {permList}</p>
+<p><b>{PublicUrl.Encode(owner)}</b> has shared the VM <b>{PublicUrl.Encode(vmName)}</b> with you.</p>
+<p>Granted permissions: {PublicUrl.Encode(permList)}</p>
 <p>You can access this VM from the VmManager client.</p>";
 
             await _emailService.SendAsync(email, "VM Shared: " + vmName, body);
@@ -178,7 +178,7 @@ public class VmSharingController : ControllerBase
                 string body =
                     $@"
 <h2>VM Ownership Transferred</h2>
-<p>The VM <b>{vmName}</b> has been transferred to you by <b>{fromUser}</b>.</p>
+<p>The VM <b>{PublicUrl.Encode(vmName)}</b> has been transferred to you by <b>{PublicUrl.Encode(fromUser)}</b>.</p>
 <p>You are now the owner of this VM.</p>";
                 await _emailService.SendAsync(newOwnerEmail, "VM Transferred: " + vmName, body);
             }

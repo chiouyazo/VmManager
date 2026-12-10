@@ -1,0 +1,12 @@
+global using VmManager.Agent.Auth;
+global using VmManager.Agent.Features;
+global using VmManager.Agent.Features.Environments;
+global using VmManager.Agent.Features.Events;
+global using VmManager.Agent.Features.Guest;
+global using VmManager.Agent.Features.Network;
+global using VmManager.Agent.Features.Pools;
+global using VmManager.Agent.Features.Rdp;
+global using VmManager.Agent.Features.Templates;
+global using VmManager.Agent.Features.Tokens;
+global using VmManager.Agent.Features.Tunnel;
+global using VmManager.Agent.Services;

@@ -116,6 +116,6 @@ public class VmOwnershipService
         string json = JsonSerializer.Serialize(owners, WriteOptions);
         string tempPath = _ownersPath + ".tmp";
         File.WriteAllText(tempPath, json);
-        File.Move(tempPath, _ownersPath, true);
+        AtomicFile.Replace(tempPath, _ownersPath);
     }
 }

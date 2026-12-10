@@ -1,0 +1,115 @@
+<MudDialog>
+    <DialogContent>
+        <MudGrid>
+            <MudItem xs="12" sm="6">
+                <MudTextField @bind-Value="_name" Label="Name" Required="true" />
+            </MudItem>
+            <MudItem xs="12" sm="6">
+                <MudTextField @bind-Value="_id" Label="Id" Disabled="@(!IsNew)"
+                              HelperText="Empty: derived from the name." />
+            </MudItem>
+            <MudItem xs="12">
+                <MudTextField @bind-Value="_description" Label="Description" />
+            </MudItem>
+            <MudItem xs="12" sm="4">
+                <MudSelect T="RdpMode" @bind-Value="_mode" Label="Mode"
+                           HelperText="Desktop: full session. RemoteApp: seamless window (needs RDS or the unlisted-programs setting). Shell: only the program starts.">
+                    <MudSelectItem Value="RdpMode.Shell">Shell (alternate shell)</MudSelectItem>
+                    <MudSelectItem Value="RdpMode.RemoteApp">RemoteApp</MudSelectItem>
+                    <MudSelectItem Value="RdpMode.Desktop">Desktop</MudSelectItem>
+                </MudSelect>
+            </MudItem>
+            <MudItem xs="12" sm="8">
+                <MudTextField @bind-Value="_program" Label="Program" Disabled="@(_mode == RdpMode.Desktop)"
+                              HelperText="Full path in the guest, or a RemoteApp alias like ||name." />
+            </MudItem>
+            <MudItem xs="12" sm="6">
+                <MudTextField @bind-Value="_arguments" Label="Arguments" Disabled="@(_mode == RdpMode.Desktop)" />
+            </MudItem>
+            <MudItem xs="12" sm="6">
+                <MudTextField @bind-Value="_workdir" Label="Working directory" Disabled="@(_mode == RdpMode.Desktop)" />
+            </MudItem>
+            <MudItem xs="12" sm="6">
+                <MudTextField @bind-Value="_roles" Label="Allowed roles / permissions"
+                              HelperText="admin, user, or a permission like rdp.connect. Empty with no users: everyone." />
+            </MudItem>
+            <MudItem xs="12" sm="6">
+                <MudTextField @bind-Value="_users" Label="Allowed users (comma separated)" />
+            </MudItem>
+            <MudItem xs="12">
+                <MudTextField @bind-Value="_labels" Label="Required VM labels (key=value, comma separated)"
+                              HelperText="For example vmm.template=steps-2025 or vmm.pool=ci. Only VMs carrying all labels offer this profile." />
+            </MudItem>
+            <MudItem xs="12">
+                <MudSwitch T="bool" @bind-Value="_enabled" Label="Enabled" Color="Color.Primary" />
+            </MudItem>
+        </MudGrid>
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="Cancel">Cancel</MudButton>
+        <MudButton Color="Color.Primary" Variant="Variant.Filled" OnClick="Submit">Save</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter]
+    private IMudDialogInstance MudDialog { get; set; } = default!;
+
+    [Parameter]
+    public ShellProfile Profile { get; set; } = new ShellProfile();
+
+    [Parameter]
+    public bool IsNew { get; set; }
+
+    private string _id = "";
+    private string _name = "";
+    private string _description = "";
+    private RdpMode _mode = RdpMode.Shell;
+    private string _program = "";
+    private string _arguments = "";
+    private string _workdir = "";
+    private string _roles = "";
+    private string _users = "";
+    private string _labels = "";
+    private bool _enabled = true;
+
+    protected override void OnInitialized()
+    {
+        _id = Profile.Id;
+        _name = Profile.Name;
+        _description = Profile.Description;
+        _mode = Profile.Mode;
+        _program = Profile.Program;
+        _arguments = Profile.Arguments;
+        _workdir = Profile.WorkingDirectory;
+        _roles = string.Join(", ", Profile.AllowedRoles);
+        _users = string.Join(", ", Profile.AllowedUsers);
+        _labels = LabelText.Format(Profile.RequiredLabels);
+        _enabled = Profile.Enabled;
+    }
+
+    private void Cancel() => MudDialog.Cancel();
+
+    private static List<string> Split(string text) =>
+        text.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
+
+    private void Submit() =>
+        MudDialog.Close(
+            DialogResult.Ok(
+                new ShellProfile
+                {
+                    Id = _id.Trim(),
+                    Name = _name.Trim(),
+                    Description = _description.Trim(),
+                    Mode = _mode,
+                    Program = _program.Trim(),
+                    Arguments = _arguments.Trim(),
+                    WorkingDirectory = _workdir.Trim(),
+                    AllowedRoles = Split(_roles),
+                    AllowedUsers = Split(_users),
+                    RequiredLabels = LabelText.Parse(_labels),
+                    Enabled = _enabled,
+                }
+            )
+        );
+}

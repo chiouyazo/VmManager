@@ -4,5 +4,8 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <RootNamespace>VmManager.Contracts</RootNamespace>
+    <IsPackable>true</IsPackable>
+    <PackageId>VmManager.Contracts</PackageId>
+    <Description>Shared contracts and DTOs of the VmManager agent REST API.</Description>
   </PropertyGroup>
 </Project>

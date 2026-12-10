@@ -33,6 +33,21 @@
                 </MudNavLink>
             }
 
+            <MudNavLink Href="/templates" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Filled.Dashboard">
+                <MudText Typo="Typo.caption">Templates</MudText>
+            </MudNavLink>
+
+            @if (AuthService.HasPermission(_user, Permission.PoolClaim) || AuthService.HasPermission(_user, Permission.PoolManage))
+            {
+                <MudNavLink Href="/pools" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Filled.Whatshot">
+                    <MudText Typo="Typo.caption">Warm Pools</MudText>
+                </MudNavLink>
+            }
+
+            <MudNavLink Href="/events" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Filled.Bolt">
+                <MudText Typo="Typo.caption">Events</MudText>
+            </MudNavLink>
+
             @if (AuthService.HasPermission(_user, Permission.UsersManage))
             {
                 <MudNavLink Href="/sessions" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Filled.ScreenShare">
@@ -45,6 +60,17 @@
                 <MudNavLink Href="/settings" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Filled.Settings">
                     <MudText Typo="Typo.caption">Settings</MudText>
                 </MudNavLink>
+
+                <MudNavLink Href="/tokens" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Filled.VpnKey">
+                    <MudText Typo="Typo.caption">API Tokens</MudText>
+                </MudNavLink>
+
+                @if (AuthService.HasPermission(_user, Permission.ProfileManage))
+                {
+                    <MudNavLink Href="/profiles" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Filled.Apps">
+                        <MudText Typo="Typo.caption">Shell Profiles</MudText>
+                    </MudNavLink>
+                }
 
             @if (AuthService.HasPermission(_user, Permission.UsersManage))
                 {

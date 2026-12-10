@@ -13,6 +13,13 @@ public class EnvironmentProvisionRequest
     public string Image { get; set; } = "";
     public string Version { get; set; } = "";
 
+    /// <summary>Name or VMID of a VM template to clone instead of importing an image.</summary>
+    public string Template { get; set; } = "";
+
+    public bool? FullClone { get; set; }
+    public List<VmNetworkSpec> Networks { get; set; } = [];
+    public List<string> ShellProfiles { get; set; } = [];
+
     public int MemoryMb { get; set; } = 4096;
     public int CpuCount { get; set; } = 4;
 

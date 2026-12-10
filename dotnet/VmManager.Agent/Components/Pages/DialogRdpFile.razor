@@ -1,0 +1,79 @@
+@using System.Security.Claims
+@using Microsoft.JSInterop
+@inject ShellProfileService ProfileSvc
+@inject VmMetadataStore MetadataStore
+@inject RdpTargetResolver Targets
+@inject NavigationManager Navigation
+@inject BasicAuthStateProvider AuthState
+@inject IJSRuntime JS
+
+<MudDialog>
+    <DialogContent>
+        <MudText Typo="Typo.body2" Class="mb-3">
+            Download an RDP file for this VM. Programs other than the full desktop are defined by the
+            administrator as shell profiles.
+        </MudText>
+        <MudSelect T="string" @bind-Value="_selected" Label="Connection">
+            <MudSelectItem Value="@("")">Desktop (full session)</MudSelectItem>
+            @foreach (ShellProfile profile in _profiles)
+            {
+                <MudSelectItem Value="@profile.Id">@profile.Name (@profile.Mode)</MudSelectItem>
+            }
+        </MudSelect>
+        @if (_current != null && !string.IsNullOrWhiteSpace(_current.Description))
+        {
+            <MudText Typo="Typo.caption" Color="Color.Secondary" Class="mt-1">@_current.Description</MudText>
+        }
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="Close">Close</MudButton>
+        <MudButton Color="Color.Primary" Variant="Variant.Filled" StartIcon="@Icons.Material.Filled.Download"
+                   OnClick="Download">Download .rdp</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter]
+    private IMudDialogInstance MudDialog { get; set; } = default!;
+
+    [Parameter]
+    public string VmName { get; set; } = "";
+
+    private List<ShellProfile> _profiles = [];
+    private string _selected = "";
+
+    private ShellProfile? _current => _profiles.Find(p => p.Id == _selected);
+
+    protected override async Task OnInitializedAsync()
+    {
+        ClaimsPrincipal user = (await AuthState.GetAuthenticationStateAsync()).User;
+        _profiles = ProfileSvc.ListFor(user, MetadataStore.Get(VmName).Labels);
+    }
+
+    private async Task Download()
+    {
+        (string address, string username) = Targets.Resolve(
+            VmName,
+            AuthState.CurrentUsername ?? "",
+            new Uri(Navigation.BaseUri).Host
+        );
+
+        ShellProfile? profile = _current;
+        string content = RdpFileBuilder.Build(
+            new RdpFileOptions
+            {
+                Mode = profile?.Mode ?? RdpMode.Desktop,
+                Address = address,
+                Username = username,
+                Program = profile?.Program ?? "",
+                Arguments = profile?.Arguments ?? "",
+                WorkingDirectory = profile?.WorkingDirectory ?? "",
+                DisplayName = profile?.Name ?? "",
+            }
+        );
+        string name = profile == null ? VmName : $"{VmName}-{profile.Id}";
+        await JS.InvokeVoidAsync("downloadFile", name + ".rdp", content);
+    }
+
+    private void Close() => MudDialog.Close();
+}

@@ -1,0 +1,116 @@
+@page "/events"
+@using System.Security.Claims
+@attribute [Authorize]
+@inject EventBus Bus
+@inject EventVisibility Visibility
+@inject BasicAuthStateProvider AuthState
+@implements IDisposable
+
+<MudStack Row="true" AlignItems="AlignItems.Center" Class="mb-4">
+    <MudText Typo="Typo.h5" Class="py-2">Events</MudText>
+    <MudSpacer />
+    <MudTextField @bind-Value="_filter" Placeholder="Filter (type, VM, environment)..."
+                  Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Filled.Search"
+                  Variant="Variant.Outlined" Immediate="true" Margin="Margin.Dense" Style="max-width: 280px;" />
+    <MudSwitch T="bool" @bind-Value="_paused" Label="Pause" Color="Color.Warning" />
+</MudStack>
+
+@if (Visible.Count == 0)
+{
+    <div class="empty-state">
+        <MudIcon Icon="@Icons.Material.Filled.Bolt" />
+        <MudText Typo="Typo.h6" Color="Color.Secondary">No events yet</MudText>
+        <MudText Typo="Typo.body2" Color="Color.Secondary">VM and environment changes appear here live.</MudText>
+    </div>
+}
+else
+{
+    <MudSimpleTable Dense="true" Hover="true">
+        <thead>
+            <tr>
+                <th>#</th>
+                <th>Time</th>
+                <th>Type</th>
+                <th>VM</th>
+                <th>Environment</th>
+                <th>State</th>
+                <th>Message</th>
+            </tr>
+        </thead>
+        <tbody>
+            @foreach (VmEvent evt in Visible)
+            {
+                <tr>
+                    <td>@evt.Id</td>
+                    <td>@evt.Time.ToLocalTime().ToString("HH:mm:ss")</td>
+                    <td>@evt.Type</td>
+                    <td>@evt.VmName</td>
+                    <td>@evt.EnvironmentKey</td>
+                    <td>@(evt.PreviousState != null ? evt.PreviousState + " -> " : "")@evt.State</td>
+                    <td>@evt.Message</td>
+                </tr>
+            }
+        </tbody>
+    </MudSimpleTable>
+}
+
+@code {
+    private const int MaxShown = 300;
+
+    private readonly List<VmEvent> _events = new List<VmEvent>();
+    private ClaimsPrincipal _user = new ClaimsPrincipal();
+    private EventSubscription? _subscription;
+    private CancellationTokenSource _cts = new CancellationTokenSource();
+    private string _filter = "";
+    private bool _paused;
+
+    private List<VmEvent> Visible =>
+        string.IsNullOrWhiteSpace(_filter)
+            ? _events
+            : _events.Where(e =>
+                  e.Type.Contains(_filter, StringComparison.OrdinalIgnoreCase)
+                  || (e.VmName ?? "").Contains(_filter, StringComparison.OrdinalIgnoreCase)
+                  || (e.EnvironmentKey ?? "").Contains(_filter, StringComparison.OrdinalIgnoreCase))
+              .ToList();
+
+    protected override async Task OnInitializedAsync()
+    {
+        _user = (await AuthState.GetAuthenticationStateAsync()).User;
+        foreach (VmEvent evt in Bus.GetSince(Math.Max(0, Bus.LastId - 100)).Where(e => Visibility.CanSee(_user, e)))
+            _events.Insert(0, evt);
+
+        _subscription = Bus.Subscribe();
+        _ = Task.Run(PumpAsync);
+    }
+
+    private async Task PumpAsync()
+    {
+        try
+        {
+            await foreach (VmEvent evt in _subscription!.Reader.ReadAllAsync(_cts.Token))
+            {
+                if (_paused || !Visibility.CanSee(_user, evt))
+                    continue;
+
+                await InvokeAsync(() =>
+                {
+                    _events.Insert(0, evt);
+                    if (_events.Count > MaxShown)
+                        _events.RemoveRange(MaxShown, _events.Count - MaxShown);
+                    StateHasChanged();
+                });
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Page closed.
+        }
+    }
+
+    public void Dispose()
+    {
+        _cts.Cancel();
+        _subscription?.Dispose();
+        _cts.Dispose();
+    }
+}

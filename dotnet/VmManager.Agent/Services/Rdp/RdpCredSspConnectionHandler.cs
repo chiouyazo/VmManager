@@ -26,6 +26,7 @@ public sealed class RdpCredSspConnectionHandler
     private readonly LoginAttemptTracker _loginAttemptTracker;
     private readonly IVmTrackingService _vmTrackingService;
     private readonly VmCredentialStore _vmCredentialStore;
+    private readonly RdpTicketStore _ticketStore;
 
     public RdpCredSspConnectionHandler(
         ILogger<RdpCredSspConnectionHandler> logger,
@@ -40,9 +41,11 @@ public sealed class RdpCredSspConnectionHandler
         SettingsService settingsService,
         LoginAttemptTracker loginAttemptTracker,
         IVmTrackingService vmTrackingService,
-        VmCredentialStore vmCredentialStore
+        VmCredentialStore vmCredentialStore,
+        RdpTicketStore ticketStore
     )
     {
+        ArgumentNullException.ThrowIfNull(ticketStore);
         ArgumentNullException.ThrowIfNull(logger);
         ArgumentNullException.ThrowIfNull(clientHandler);
         ArgumentNullException.ThrowIfNull(vmHandler);
@@ -69,6 +72,7 @@ public sealed class RdpCredSspConnectionHandler
         _loginAttemptTracker = loginAttemptTracker;
         _vmTrackingService = vmTrackingService;
         _vmCredentialStore = vmCredentialStore;
+        _ticketStore = ticketStore;
     }
 
     public async Task HandleConnectionAsync(
@@ -95,13 +99,13 @@ public sealed class RdpCredSspConnectionHandler
             await clientStream.WriteAsync(confirm, cancellationToken);
             _logger.LogDebug("Sent X.224 Confirm (HYBRID_EX, flags=0x3F)");
 
-            // TLS handshake with client (captures SNI hostname)
-            X509Certificate2 cert = _certificateFactory.GetCertificate();
+            // TLS handshake with client. The certificate is chosen per SNI hostname so
+            // its name matches the target host (required for mstsc "Remember me").
             _logger.LogDebug("Starting TLS handshake with client...");
-            (SslStream clientSsl, string? sniHostname) =
+            (SslStream clientSsl, string? sniHostname, X509Certificate2 cert) =
                 await _clientHandler.PerformTlsHandshakeAsync(
                     clientStream,
-                    cert,
+                    _certificateFactory,
                     cancellationToken
                 );
             _logger.LogDebug(
@@ -140,19 +144,31 @@ public sealed class RdpCredSspConnectionHandler
                 authResult.Domain
             );
 
-            byte[]? ntHash = _userService.GetNtHash(username);
+            string? ticketName = RdpTicketStore.ExtractTicketUsername(username);
+            byte[]? ntHash =
+                ticketName != null
+                    ? _ticketStore.GetNtHash(ticketName)
+                    : _userService.GetNtHash(username);
             if (ntHash == null)
             {
-                _logger.LogWarning(
-                    "User {Username} has no NT hash (needs password reset or login)",
-                    username
-                );
+                if (ticketName != null)
+                    _logger.LogWarning(
+                        "RDP ticket {Username} is unknown, expired or already used",
+                        username
+                    );
+                else
+                    _logger.LogWarning(
+                        "User {Username} has no NT hash (needs password reset or login)",
+                        username
+                    );
                 await SendCredSspError(clientSsl, SecELogonDenied, cancellationToken);
                 return;
             }
 
             if (!_clientHandler.DeriveSessionKey(authResult, ntHash))
             {
+                if (ticketName != null)
+                    _ticketStore.RecordFailure(ticketName);
                 _logger.LogWarning("Failed to derive session key for user {Username}", username);
                 await SendCredSspError(clientSsl, SecELogonDenied, cancellationToken);
                 return;
@@ -161,12 +177,36 @@ public sealed class RdpCredSspConnectionHandler
             if (!_clientHandler.VerifyClientPubKeyAuth(authResult, authResult.RawCredSspAuth, cert))
             {
                 _loginAttemptTracker.RecordFailedAttempt(username);
+                if (ticketName != null)
+                    _ticketStore.RecordFailure(ticketName);
                 _logger.LogWarning(
                     "Invalid credentials for user {Username} (pubKeyAuth verification failed)",
                     username
                 );
                 await SendCredSspError(clientSsl, SecELogonDenied, cancellationToken);
                 return;
+            }
+
+            if (ticketName != null)
+            {
+                RdpTicketResult ticketResult = _ticketStore.Peek(
+                    ticketName,
+                    vmName,
+                    out RdpTicketBinding? binding
+                );
+                if (ticketResult != RdpTicketResult.Accepted || binding == null)
+                {
+                    _logger.LogWarning(
+                        "RDP ticket {Ticket} rejected for VM {VmName}: {Result}",
+                        ticketName,
+                        vmName,
+                        ticketResult
+                    );
+                    await SendCredSspError(clientSsl, SecELogonDenied, cancellationToken);
+                    return;
+                }
+
+                username = binding.UserName;
             }
 
             // Authorize and resolve the target BEFORE proving the server and accepting credentials.
@@ -219,7 +259,34 @@ public sealed class RdpCredSspConnectionHandler
                 cancellationToken
             );
 
+            _logger.LogDebug("RDP: server proof sent to {Username}, reading credentials", username);
             await _clientHandler.ReadTsCredentialsAsync(clientSsl, cancellationToken);
+            _logger.LogDebug("RDP: credentials received from {Username}", username);
+
+            if (ticketName != null)
+            {
+                RdpTicketResult consumed = _ticketStore.TryConsume(
+                    ticketName,
+                    vmName,
+                    out RdpTicketBinding? consumedBinding
+                );
+                if (consumed != RdpTicketResult.Accepted || consumedBinding == null)
+                {
+                    _logger.LogWarning(
+                        "RDP ticket {Ticket} was used by another connection first: {Result}",
+                        ticketName,
+                        consumed
+                    );
+                    return;
+                }
+
+                _logger.LogInformation(
+                    "RDP ticket {Ticket} consumed: user={Username}, vm={VmName}",
+                    ticketName,
+                    consumedBinding.UserName,
+                    vmName
+                );
+            }
 
             // Connect to VM and do X.224
             AppSettings settings = _settingsService.Load();

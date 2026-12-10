@@ -48,5 +48,13 @@ public class AppSettings
     public int EnvCleanupIntervalMinutes { get; set; } = 15;
     public string DevEphemeralFeed { get; set; } = "";
 
+    public bool TunnelRegisteredEndpointsOnly { get; set; }
+    public string EnvRecoveryMode { get; set; } = "MarkFailed";
+
     public MonitoringSettings? Monitoring { get; set; }
+
+    public SecuritySettings? Security { get; set; }
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public SecuritySettings EffectiveSecurity => Security ?? new SecuritySettings();
 }

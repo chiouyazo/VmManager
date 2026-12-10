@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>VmManager.Client</RootNamespace>
+    <AssemblyName>VmManager.Client</AssemblyName>
+    <PackageId>VmManager.Client</PackageId>
+    <IsPackable>true</IsPackable>
+    <Description>Typed .NET client for the VmManager agent REST API: environments, VMs, snapshots, templates, pools, guest exec and files, TCP tunnels, events.</Description>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <VmmStrict>true</VmmStrict>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <NoWarn>$(NoWarn);CS1591</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="README.md" Pack="true" PackagePath="\" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\VmManager.Contracts\VmManager.Contracts.csproj" />
+  </ItemGroup>
+</Project>

@@ -16,4 +16,9 @@ public class EnvironmentMetadata
     public string? ProvisionLogPath { get; set; }
 
     public List<string> AccessEmails { get; set; } = [];
+
+    public string CreatedBy { get; set; } = "";
+    public string? Template { get; set; }
+    public List<string> ShellProfiles { get; set; } = [];
+    public DateTime? ReadyAt { get; set; }
 }

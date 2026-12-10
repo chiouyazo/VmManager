@@ -1,0 +1,102 @@
+@using VmManager.Catalog.Shared
+@inject IVmIpResolver IpResolver
+@inject VmMetadataStore MetadataStore
+@inject SettingsService SettingsSvc
+@inject BasicAuthStateProvider AuthState
+
+<MudDialog>
+    <DialogContent>
+        @if (_loading)
+        {
+            <MudProgressLinear Indeterminate="true" />
+        }
+        else
+        {
+            <MudSimpleTable Dense="true" Class="mb-3">
+                <tbody>
+                    <tr><td>IP address</td><td><code>@(_ip ?? "not available")</code></td></tr>
+                    <tr><td>DNS name</td><td><code>@(_dns ?? "-")</code></td></tr>
+                    <tr><td>RDP login (via agent)</td><td><code>@_rdpLogin</code></td></tr>
+                </tbody>
+            </MudSimpleTable>
+
+            <MudStack Row="true" AlignItems="AlignItems.Center" Class="mb-1">
+                <MudText Typo="Typo.subtitle2">Endpoints and ports</MudText>
+                <MudSpacer />
+                <MudButton Size="Size.Small" Variant="Variant.Outlined" OnClick="Probe" Disabled="@(_ip == null || _probing)">
+                    Probe
+                </MudButton>
+            </MudStack>
+            <MudSimpleTable Dense="true">
+                <thead><tr><th>Name</th><th>Port</th><th>Status</th></tr></thead>
+                <tbody>
+                    @foreach (VmPortProbeResult probe in _probes)
+                    {
+                        <tr>
+                            <td>@probe.Name</td>
+                            <td>@probe.Port</td>
+                            <td>
+                                <MudChip T="string" Size="Size.Small" Color="@(probe.Open ? Color.Success : Color.Error)">
+                                    @(probe.Open ? $"open ({probe.LatencyMs} ms)" : "closed")
+                                </MudChip>
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </MudSimpleTable>
+        }
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="Close">Close</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter]
+    private IMudDialogInstance MudDialog { get; set; } = default!;
+
+    [Parameter]
+    public string VmName { get; set; } = "";
+
+    private bool _loading = true;
+    private bool _probing;
+    private string? _ip;
+    private string? _dns;
+    private string _rdpLogin = "";
+    private List<VmEndpoint> _endpoints = [];
+    private List<VmPortProbeResult> _probes = [];
+
+    protected override async Task OnInitializedAsync()
+    {
+        _ip = await IpResolver.ResolveIpAsync(VmName);
+        AppSettings settings = SettingsSvc.Load();
+        string user = AuthState.CurrentUsername ?? "";
+        bool dns = !string.IsNullOrWhiteSpace(settings.RdpDomainSuffix);
+        _dns = dns ? $"{VmName}.{settings.RdpDomainSuffix.TrimStart('.')}" : null;
+        _rdpLogin = dns ? "VM\\" + user : VmName + ":" + user;
+        _endpoints = MetadataStore.Get(VmName).Endpoints;
+        _probes = [.. _endpoints.Select(e => new VmPortProbeResult { Name = e.Name, Port = e.Port })];
+        _loading = false;
+    }
+
+    private async Task Probe()
+    {
+        if (_ip == null)
+            return;
+
+        _probing = true;
+        List<(string Name, int Port)> targets = _endpoints.Select(e => (e.Name, e.Port)).ToList();
+        if (targets.Count == 0)
+            targets = [("rdp", 3389), ("winrm", 5985)];
+
+        VmPortProbeResult[] results = await Task.WhenAll(targets.Select(async t =>
+        {
+            int? latency = await PortProbe.ProbeAsync(_ip, t.Port, 1500, CancellationToken.None);
+            return new VmPortProbeResult { Name = t.Name, Port = t.Port, Open = latency != null, LatencyMs = latency };
+        }));
+        _probes = [.. results];
+        _probing = false;
+    }
+
+    private void Close() => MudDialog.Close();
+}

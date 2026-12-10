@@ -7,12 +7,16 @@
         <MudTextField @bind-Value="_image" Label="Image"
                       HelperText="Local image id/name. Leave empty to use any locally extracted image." Class="mb-2" />
         <MudTextField @bind-Value="_version" Label="Version (optional)" Class="mb-2" />
+        <MudTextField @bind-Value="_template" Label="Template (optional)"
+                      HelperText="Clone this VM template instead of importing an image (Proxmox)." Class="mb-2" />
         <MudStack Row="true" Spacing="2">
             <MudNumericField @bind-Value="_memoryMb" Label="Memory (MB)" Min="1024" Step="1024" />
             <MudNumericField @bind-Value="_cpuCount" Label="vCPUs" Min="1" Max="64" />
             <MudNumericField @bind-Value="_ttlMinutes" Label="TTL (minutes)" Min="1"
                              Max="@EnvironmentService.MaxTtlMinutes" />
         </MudStack>
+        <MudTextField @bind-Value="_profiles" Label="Shell profiles (comma separated ids)"
+                      HelperText="Restrict which RDP profiles offer this environment." Class="mt-2" />
         <MudTextField @bind-Value="_accessEmails" Label="Access emails (comma separated)"
                       HelperText="Each gets RDP access; unknown emails get an account created." Class="mt-2" />
     </DialogContent>
@@ -30,6 +34,8 @@
     private string _key = "";
     private string _image = "";
     private string _version = "";
+    private string _template = "";
+    private string _profiles = "";
     private int _memoryMb = 4096;
     private int _cpuCount = 4;
     private int _ttlMinutes = EnvironmentService.DefaultTtlMinutes;
@@ -45,6 +51,10 @@
             IfExists = EnvironmentExistsBehavior.Replace,
             Image = _image.Trim(),
             Version = _version.Trim(),
+            Template = _template.Trim(),
+            ShellProfiles = _profiles
+                .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .ToList(),
             MemoryMb = _memoryMb,
             CpuCount = _cpuCount,
             TtlMinutes = _ttlMinutes,

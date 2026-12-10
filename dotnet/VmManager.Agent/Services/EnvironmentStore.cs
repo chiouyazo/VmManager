@@ -94,7 +94,7 @@ public class EnvironmentStore
             string json = JsonSerializer.Serialize(all, WriteOptions);
             string tempPath = _path + ".tmp";
             File.WriteAllText(tempPath, json);
-            File.Move(tempPath, _path, true);
+            AtomicFile.Replace(tempPath, _path);
         }
         catch (Exception ex)
         {

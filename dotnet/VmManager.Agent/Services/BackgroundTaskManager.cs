@@ -63,7 +63,7 @@ public class BackgroundTaskManager : IBackgroundTaskManager
             {
                 task.Progress = pct;
                 task.Status = status;
-                BroadcastProgress(task.Id, pct, status);
+                BroadcastProgress(task, pct, status);
             },
             msg => task.AddLog(msg),
             msg => task.AddLog("ERROR: " + msg)
@@ -104,13 +104,13 @@ public class BackgroundTaskManager : IBackgroundTaskManager
             task.IsComplete = true;
             task.Progress = 1.0;
             task.Status = "Complete";
-            BroadcastCompleted(task.Id, true, null);
+            BroadcastCompleted(task, true, null);
         }
         catch (OperationCanceledException)
         {
             task.IsCancelled = true;
             task.Status = "Cancelled";
-            BroadcastCompleted(task.Id, false, "Cancelled");
+            BroadcastCompleted(task, false, "Cancelled");
         }
         catch (Exception ex)
         {
@@ -118,7 +118,7 @@ public class BackgroundTaskManager : IBackgroundTaskManager
             task.IsFailed = true;
             task.ErrorMessage = ex.Message;
             task.Status = "Failed";
-            BroadcastCompleted(task.Id, false, ex.Message);
+            BroadcastCompleted(task, false, ex.Message);
         }
         finally
         {
@@ -127,9 +127,19 @@ public class BackgroundTaskManager : IBackgroundTaskManager
         }
     }
 
-    private void BroadcastProgress(string taskId, double progress, string status)
+    private void Notify(AgentBackgroundTask task, string method, params object?[] args)
     {
-        _hubContext?.Clients.All.SendAsync("TaskProgress", taskId, progress, status);
+        if (_hubContext == null)
+            return;
+        object?[] payload = [task.Id, .. args];
+        if (!string.IsNullOrEmpty(task.Username))
+            _ = _hubContext.Clients.User(task.Username).SendCoreAsync(method, payload);
+        _ = _hubContext.Clients.Group(ProgressHub.AdminGroup).SendCoreAsync(method, payload);
+    }
+
+    private void BroadcastProgress(AgentBackgroundTask task, double progress, string status)
+    {
+        Notify(task, "TaskProgress", progress, status);
         long now = DateTime.UtcNow.Ticks;
         long last = Interlocked.Read(ref _lastProgressNotifyTicks);
         if (
@@ -141,9 +151,9 @@ public class BackgroundTaskManager : IBackgroundTaskManager
         }
     }
 
-    private void BroadcastCompleted(string taskId, bool success, string? error)
+    private void BroadcastCompleted(AgentBackgroundTask task, bool success, string? error)
     {
-        _hubContext?.Clients.All.SendAsync("TaskCompleted", taskId, success, error);
+        Notify(task, "TaskCompleted", success, error);
     }
 
     private sealed class AgentBackgroundTask : IBackgroundTask

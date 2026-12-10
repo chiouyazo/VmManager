@@ -2,6 +2,7 @@
 @using VmManager.Agent.Services
 @inject UserService UserService
 @inject EmailService EmailService
+@inject SettingsService SettingsService
 @inject NavigationManager NavigationManager
 
 <MudDialog>
@@ -85,6 +86,8 @@
         Permission.TemplateManage,
         Permission.SettingsView, Permission.SettingsEditVmDefaults, Permission.SettingsManageFeeds,
         Permission.SettingsEditScripts, Permission.RdpConnect, Permission.UsersManage,
+        Permission.TestEnvManage, Permission.VmExec, Permission.VmFiles, Permission.VmTunnel,
+        Permission.PoolManage, Permission.PoolClaim, Permission.ProfileManage, Permission.WebhookManage,
     };
 
     [CascadingParameter]
@@ -138,9 +141,9 @@
                 UserService.SetMustChangePassword(account.Username, true);
                 try
                 {
-                    string loginUrl = NavigationManager.BaseUri.TrimEnd('/') + "/login";
+                    string loginUrl = PublicUrl.Resolve(SettingsService.Load(), NavigationManager.BaseUri) + "/login";
                     string usernameInfo = !string.IsNullOrWhiteSpace(_displayUsername)
-                        ? "<b>Username:</b> " + _displayUsername.Trim() + " (or use your email)<br/>"
+                        ? "<b>Username:</b> " + PublicUrl.Encode(_displayUsername.Trim()) + " (or use your email)<br/>"
                         : "";
                     await EmailService.SendAsync(
                         _email.Trim(),
@@ -148,8 +151,8 @@
                         "<h2>Welcome to VmManager</h2>"
                         + "<p>An account has been created for you.</p>"
                         + "<p>" + usernameInfo
-                        + "<b>Email:</b> " + account.Username + "<br/>"
-                        + "<b>Temporary Password:</b> <code>" + password + "</code></p>"
+                        + "<b>Email:</b> " + PublicUrl.Encode(account.Username) + "<br/>"
+                        + "<b>Temporary Password:</b> <code>" + PublicUrl.Encode(password) + "</code></p>"
                         + "<p><a href=\"" + loginUrl + "\">Login here to change your password</a></p>"
                         + "<p>You will be required to change your password on first login.</p>");
                 }

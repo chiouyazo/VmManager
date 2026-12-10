@@ -41,6 +41,27 @@ jobs:
       - name: Check formatting
         run: csharpier check dotnet/
 
+      - name: Restore
+        run: dotnet restore VmManager.sln
+
+      - name: Build (Sonar analyzers; new projects and feature folders treat findings as errors)
+        run: dotnet build VmManager.sln -c Release --no-restore
+
+      - name: Test
+        run: dotnet test VmManager.sln -c Release --no-build --logger "trx;LogFileName=test-results.trx" --results-directory test-results
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results
+          path: test-results/*.trx
+
+      - name: Pack client library and contracts
+        run: |
+          dotnet pack dotnet/VmManager.Contracts/VmManager.Contracts.csproj -c Release --no-build -p:Version=${{ steps.version.outputs.version }} --output nupkg/
+          dotnet pack dotnet/VmManager.Client/VmManager.Client.csproj -c Release --no-build -p:Version=${{ steps.version.outputs.version }} --output nupkg/
+
       - name: Publish Desktop App (Windows, with agent)
         run: >
           dotnet publish dotnet/VmManager/VmManager.csproj
@@ -153,6 +174,7 @@ jobs:
             publish-agent/VmManager.Agent-*-win-x64.zip
             installer/Output/*.exe
             dotnet/VmManager.Agent/Output/*.exe
+            nupkg/*.nupkg
             vm-manager-*.zip
             stork-manifest.json
             stork-manifest-client.json
@@ -452,5 +474,6 @@ jobs:
             artifacts/dotnet/VmManager.Agent/Output/*.exe
             artifacts-macos/VmManager-Client-*-osx-*.dmg
             artifacts-linux/VmManager-Agent-*-linux-x64.tar.gz
+            artifacts/nupkg/*.nupkg
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

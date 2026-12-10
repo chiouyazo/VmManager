@@ -739,9 +739,9 @@ else
             "[VmManager] Orphaned VM requires manual cleanup",
             "<h2>Orphaned VM</h2>"
             + "<p>VM creation failed and the VM could not be automatically deleted from Proxmox.</p>"
-            + "<p><b>VM Name:</b> " + ex.VmName + "<br/>"
+            + "<p><b>VM Name:</b> " + PublicUrl.Encode(ex.VmName) + "<br/>"
             + "<b>VMID:</b> " + ex.VmId + "<br/>"
-            + "<b>Error:</b> " + ex.Message + "</p>"
+            + "<b>Error:</b> " + PublicUrl.Encode(ex.Message) + "</p>"
             + "<p>Please delete VMID " + ex.VmId + " manually in the Proxmox web UI.</p>");
     }
 

@@ -8,6 +8,12 @@ public sealed class DuplexPipeStream : Stream
     private readonly PipeReader _reader;
     private readonly PipeWriter _writer;
 
+    // A PipeReader allows only one outstanding ReadAsync at a time and requires an
+    // AdvanceTo between reads. SslStream (and reconnect/cancellation timing, seen with
+    // Mac RDP clients) can otherwise trigger overlapping reads, which throw
+    // "Reading is already in progress". Serialize reads to enforce the contract.
+    private readonly SemaphoreSlim _readGate = new SemaphoreSlim(1, 1);
+
     public DuplexPipeStream(PipeReader reader, PipeWriter writer)
     {
         ArgumentNullException.ThrowIfNull(reader);
@@ -33,17 +39,7 @@ public sealed class DuplexPipeStream : Stream
         CancellationToken cancellationToken
     )
     {
-        ReadResult result = await _reader.ReadAsync(cancellationToken);
-        ReadOnlySequence<byte> sequence = result.Buffer;
-
-        if (result.IsCompleted && sequence.Length == 0)
-            return 0;
-
-        int bytesToCopy = (int)Math.Min(count, sequence.Length);
-        sequence.Slice(0, bytesToCopy).CopyTo(buffer.AsSpan(offset, bytesToCopy));
-        _reader.AdvanceTo(sequence.GetPosition(bytesToCopy));
-
-        return bytesToCopy;
+        return await ReadAsync(buffer.AsMemory(offset, count), cancellationToken);
     }
 
     public override async ValueTask<int> ReadAsync(
@@ -51,17 +47,28 @@ public sealed class DuplexPipeStream : Stream
         CancellationToken cancellationToken = default
     )
     {
-        ReadResult result = await _reader.ReadAsync(cancellationToken);
-        ReadOnlySequence<byte> sequence = result.Buffer;
+        await _readGate.WaitAsync(cancellationToken);
+        try
+        {
+            ReadResult result = await _reader.ReadAsync(cancellationToken);
+            if (result.IsCanceled)
+                throw new OperationCanceledException(cancellationToken);
 
-        if (result.IsCompleted && sequence.Length == 0)
-            return 0;
+            ReadOnlySequence<byte> sequence = result.Buffer;
+            int bytesToCopy = (int)Math.Min(buffer.Length, sequence.Length);
+            if (bytesToCopy > 0)
+                sequence.Slice(0, bytesToCopy).CopyTo(buffer.Span[..bytesToCopy]);
 
-        int bytesToCopy = (int)Math.Min(buffer.Length, sequence.Length);
-        sequence.Slice(0, bytesToCopy).CopyTo(buffer.Span[..bytesToCopy]);
-        _reader.AdvanceTo(sequence.GetPosition(bytesToCopy));
+            // Always advance (even for the EOF / zero-byte case) so the reader is left
+            // in a valid state for the next read.
+            _reader.AdvanceTo(sequence.GetPosition(bytesToCopy));
 
-        return bytesToCopy;
+            return bytesToCopy;
+        }
+        finally
+        {
+            _readGate.Release();
+        }
     }
 
     public override async Task WriteAsync(
@@ -101,4 +108,11 @@ public sealed class DuplexPipeStream : Stream
     public override void SetLength(long value) => throw new NotSupportedException();
 
     public override void Flush() { }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+            _readGate.Dispose();
+        base.Dispose(disposing);
+    }
 }

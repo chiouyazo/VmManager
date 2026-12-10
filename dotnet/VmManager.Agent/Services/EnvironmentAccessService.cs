@@ -92,8 +92,8 @@ public class EnvironmentAccessService
             $@"<h2>VmManager access</h2>
 <p>An account was created for you so you can connect to a test environment.</p>
 <ul>
-  <li><b>Username:</b> {email}</li>
-  <li><b>Temporary password:</b> {tempPassword}</li>
+  <li><b>Username:</b> {PublicUrl.Encode(email)}</li>
+  <li><b>Temporary password:</b> {PublicUrl.Encode(tempPassword)}</li>
 </ul>
 <p>You'll be asked to set a new password on first sign-in. A separate message will
 contain the environment connection link.</p>";

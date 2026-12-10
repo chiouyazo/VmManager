@@ -1,0 +1,15 @@
+<Project>
+  <PropertyGroup Condition="'$(VmmStrict)' == 'true'">
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <AnalysisLevel>latest</AnalysisLevel>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(VmmStrict)' == 'true' Or '$(VmmSonarBaseline)' == 'true'">
+    <PackageReference
+      Include="SonarAnalyzer.CSharp"
+      Version="10.35.0.4138"
+      PrivateAssets="all"
+      IncludeAssets="runtime;build;native;contentfiles;analyzers;buildtransitive"
+    />
+  </ItemGroup>
+</Project>
