@@ -1,5 +1,6 @@
 @page "/users"
 @using System.Security.Cryptography
+@using VmManager.Agent.Auth
 @using VmManager.Agent.Services
 @attribute [Authorize(Policy = Permission.UsersManage)]
 @inject UserService UserService
@@ -41,7 +42,7 @@
                         </MudStack>
                     </MudStack>
                     <MudSpacer />
-                    @if (!IsSelf(user))
+                    @if (!IsSelf(user) && CanManage(user))
                     {
                         <MudMenu Icon="@Icons.Material.Filled.MoreVert" Size="Size.Small">
                             <MudMenuItem OnClick="() => ShowEditPermissions(user)">Permissions</MudMenuItem>
@@ -84,11 +85,20 @@
 @code {
     private List<UserAccount> _users = new List<UserAccount>();
     private string _currentUsername = "";
+    private bool _isAdmin;
+
+    private UserAccount Actor => UserActors.FromPrincipal(UserService, AuthState.CurrentPrincipal);
 
     protected override void OnInitialized()
     {
         _currentUsername = AuthState.CurrentUsername;
+        _isAdmin = AuthState.CurrentPrincipal.IsInRole("Admin");
         LoadUsers();
+    }
+
+    private bool CanManage(UserAccount user)
+    {
+        return _isAdmin || !user.IsAdmin;
     }
 
     private void LoadUsers()
@@ -146,7 +156,15 @@
     private void ToggleMustChangePassword(UserAccount user)
     {
         bool newValue = !user.MustChangePassword;
-        UserService.SetMustChangePassword(user.Username, newValue);
+        try
+        {
+            UserService.SetMustChangePassword(user.Username, newValue, Actor);
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add("Failed: " + ex.Message, Severity.Error);
+            return;
+        }
         user.MustChangePassword = newValue;
         Snackbar.Add(
             newValue ? "User must change password on next login" : "Forced password change cancelled",
@@ -168,7 +186,7 @@
         {
             try
             {
-                UserService.UpdateEmail(user.Username, newEmail);
+                UserService.UpdateEmail(user.Username, newEmail, Actor);
                 user.Email = newEmail;
                 Snackbar.Add("Email updated", Severity.Success);
                 StateHasChanged();
@@ -206,8 +224,9 @@
         {
             string tempPassword = Convert.ToBase64String(RandomNumberGenerator.GetBytes(24))
                 .Replace("+", "").Replace("/", "")[..16];
-            UserService.ChangePassword(user.Username, tempPassword);
-            UserService.SetMustChangePassword(user.Username, true);
+            UserAccount actor = Actor;
+            UserService.ChangePassword(user.Username, tempPassword, actor);
+            UserService.SetMustChangePassword(user.Username, true, actor);
 
             string loginUrl = PublicUrl.Resolve(SettingsService.Load(), NavigationManager.BaseUri) + "/login";
 
@@ -241,9 +260,18 @@
 
         if (!(result?.Canceled ?? true))
         {
-            foreach (string vmName in OwnershipService.GetVmsOwnedBy(user.Username))
+            List<string> ownedVms = OwnershipService.GetVmsOwnedBy(user.Username).ToList();
+            try
+            {
+                UserService.DeleteUser(user.Username, Actor);
+            }
+            catch (Exception ex)
+            {
+                Snackbar.Add("Failed: " + ex.Message, Severity.Error);
+                return;
+            }
+            foreach (string vmName in ownedVms)
                 OwnershipService.TransferOwnership(vmName, _currentUsername);
-            UserService.DeleteUser(user.Username);
             LoadUsers();
             StateHasChanged();
             Snackbar.Add("User deleted, VMs transferred to your account", Severity.Success);

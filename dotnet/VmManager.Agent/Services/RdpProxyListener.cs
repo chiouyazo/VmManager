@@ -12,30 +12,28 @@ public sealed class RdpProxyListener
     private readonly RdpCredSspConnectionHandler _rdpHandler;
     private readonly ILogger<RdpProxyListener> _logger;
     private readonly ConcurrentDictionary<Task, byte> _activeConnections = new();
+    private readonly RdpConnectionLimiter _limiter;
     private TcpListener? _listener;
-    private SemaphoreSlim? _connectionLimit;
 
     public RdpProxyListener(
         RdpCredSspConnectionHandler rdpHandler,
+        RdpConnectionLimiter limiter,
         ILogger<RdpProxyListener> logger
     )
     {
         ArgumentNullException.ThrowIfNull(rdpHandler);
+        ArgumentNullException.ThrowIfNull(limiter);
         ArgumentNullException.ThrowIfNull(logger);
         _rdpHandler = rdpHandler;
+        _limiter = limiter;
         _logger = logger;
     }
 
-    public async Task StartAsync(int port, int maxConnections, CancellationToken cancellationToken)
+    public async Task StartAsync(int port, CancellationToken cancellationToken)
     {
-        _connectionLimit = new SemaphoreSlim(maxConnections, maxConnections);
         _listener = new TcpListener(IPAddress.Any, port);
         _listener.Start();
-        _logger.LogInformation(
-            "RDP proxy listening on port {Port} (max {Max} concurrent connections)",
-            port,
-            maxConnections
-        );
+        _logger.LogInformation("RDP proxy listening on port {Port}", port);
 
         try
         {
@@ -56,12 +54,12 @@ public sealed class RdpProxyListener
                     continue;
                 }
 
-                // Reject immediately when saturated rather than letting connections pile up unbounded.
-                if (!await _connectionLimit.WaitAsync(0))
+                string? address = (client.Client.RemoteEndPoint as IPEndPoint)?.Address.ToString();
+                IDisposable? lease = _limiter.TryAcquire(address);
+                if (lease == null)
                 {
                     _logger.LogWarning(
-                        "RDP proxy at capacity ({Max}); rejecting connection from {Remote}",
-                        maxConnections,
+                        "RDP proxy at capacity; rejecting connection from {Remote}",
                         client.Client.RemoteEndPoint
                     );
                     client.Dispose();
@@ -74,7 +72,7 @@ public sealed class RdpProxyListener
                     "RDP proxy accepted TCP connection from {Remote}",
                     client.Client.RemoteEndPoint
                 );
-                TrackConnection(client, cancellationToken);
+                TrackConnection(client, address, lease, cancellationToken);
             }
         }
         catch (Exception ex)
@@ -89,15 +87,20 @@ public sealed class RdpProxyListener
         }
     }
 
-    private void TrackConnection(TcpClient client, CancellationToken cancellationToken)
+    private void TrackConnection(
+        TcpClient client,
+        string? address,
+        IDisposable lease,
+        CancellationToken cancellationToken
+    )
     {
-        Task task = HandleConnectionAsync(client, cancellationToken);
+        Task task = HandleConnectionAsync(client, address, cancellationToken);
         _activeConnections.TryAdd(task, 0);
         _ = task.ContinueWith(
             completed =>
             {
                 _activeConnections.TryRemove(completed, out _);
-                _connectionLimit!.Release();
+                lease.Dispose();
             },
             CancellationToken.None,
             TaskContinuationOptions.ExecuteSynchronously,
@@ -132,23 +135,23 @@ public sealed class RdpProxyListener
         }
     }
 
-    private async Task HandleConnectionAsync(TcpClient client, CancellationToken cancellationToken)
+    private async Task HandleConnectionAsync(
+        TcpClient client,
+        string? address,
+        CancellationToken cancellationToken
+    )
     {
         try
         {
             using (client)
             {
                 NetworkStream stream = client.GetStream();
-                await _rdpHandler.HandleConnectionAsync(stream, cancellationToken);
+                await _rdpHandler.HandleConnectionAsync(stream, address, cancellationToken);
             }
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            _logger.LogError(
-                ex,
-                "RDP proxy connection from {Remote} failed",
-                client.Client.RemoteEndPoint
-            );
+            _logger.LogError(ex, "RDP proxy connection from {Remote} failed", address);
         }
     }
 }

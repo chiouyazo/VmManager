@@ -5,6 +5,8 @@ namespace VmManager.Agent.Services.Rdp;
 
 public static class X224Handler
 {
+    private const int MaxAsn1Content = 256 * 1024;
+
     public static async Task<byte[]> ReadPayloadAsync(
         Stream stream,
         CancellationToken cancellationToken
@@ -14,6 +16,8 @@ public static class X224Handler
         await ReadExactAsync(stream, tpktHeader, cancellationToken);
 
         int totalLength = (tpktHeader[2] << 8) | tpktHeader[3];
+        if (tpktHeader[0] != 0x03 || totalLength < 4)
+            throw new InvalidDataException("Invalid TPKT header");
         byte[] payload = new byte[totalLength - 4];
         await ReadExactAsync(stream, payload, cancellationToken);
 
@@ -121,12 +125,17 @@ public static class X224Handler
         else
         {
             int lengthBytes = firstTwo[1] & 0x7F;
+            if (lengthBytes is 0 or > 3)
+                throw new InvalidDataException("Unsupported ASN.1 length encoding");
             headerExtra = new byte[lengthBytes];
             await ReadExactAsync(stream, headerExtra, cancellationToken);
             contentLength = 0;
             for (int i = 0; i < lengthBytes; i++)
                 contentLength = (contentLength << 8) | headerExtra[i];
         }
+
+        if (contentLength > MaxAsn1Content)
+            throw new InvalidDataException("ASN.1 message too large");
 
         int headerSize = 2 + headerExtra.Length;
         byte[] result = new byte[headerSize + contentLength];

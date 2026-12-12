@@ -7,6 +7,7 @@ using Microsoft.AspNetCore.Cors.Infrastructure;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.SignalR;
+using Microsoft.Extensions.Options;
 using MudBlazor.Services;
 using Serilog;
 using VmManager.Agent.Auth;
@@ -15,7 +16,9 @@ using VmManager.Agent.Components.Auth;
 using VmManager.Agent.Endpoints;
 using VmManager.Agent.Hubs;
 using VmManager.Agent.Services;
+using VmManager.Agent.Services.Helper;
 using VmManager.Agent.Services.Rdp;
+using VmManager.Agent.Services.Rdp.WebTunnel;
 using VmManager.Backends.Shared;
 
 namespace VmManager.Agent;
@@ -34,39 +37,25 @@ public static class AgentHost
 
         int httpPort = builder.Configuration.GetValue("VmManager:HttpPort", 18275);
 
+        int rdpProxyPort = builder.Configuration.GetValue("VmManager:RdpProxyPort", 13389);
+        RdpConnectionLimiter? rdpLimiter = null;
+        RdpHttpPortSniffer rdpSniffer = new RdpHttpPortSniffer(
+            () => rdpHandler!,
+            () => rdpLimiter!
+        );
+
         builder.WebHost.ConfigureKestrel(kestrel =>
         {
+            kestrel.Limits.MaxConcurrentConnections ??= builder.Configuration.GetValue(
+                "VmManager:MaxConcurrentConnections",
+                2000
+            );
             kestrel.ListenAnyIP(
                 httpPort,
                 listenOptions =>
                 {
-                    listenOptions.Use(next =>
-                        async context =>
-                        {
-                            System.IO.Pipelines.PipeReader input = context.Transport.Input;
-                            System.IO.Pipelines.ReadResult result = await input.ReadAsync(
-                                context.ConnectionClosed
-                            );
-                            System.Buffers.ReadOnlySequence<byte> buffer = result.Buffer;
-
-                            if (buffer.Length > 0 && buffer.First.Span[0] == 0x03)
-                            {
-                                input.AdvanceTo(buffer.Start);
-                                DuplexPipeStream stream = new DuplexPipeStream(
-                                    input,
-                                    context.Transport.Output
-                                );
-                                await rdpHandler!.HandleConnectionAsync(
-                                    stream,
-                                    context.ConnectionClosed
-                                );
-                                return;
-                            }
-
-                            input.AdvanceTo(buffer.Start);
-                            await next(context);
-                        }
-                    );
+                    if (rdpProxyPort > 0)
+                        listenOptions.Use(next => context => rdpSniffer.InvokeAsync(context, next));
                 }
             );
         });
@@ -147,7 +136,17 @@ public static class AgentHost
                         UserAccount? account = users.GetByUsername(
                             context.Principal?.Identity?.Name ?? ""
                         );
-                        if (account == null)
+                        string? stamp = context
+                            .Principal?.FindFirst(AuthSchemes.PasswordStampClaim)
+                            ?.Value;
+                        if (
+                            account == null
+                            || !string.Equals(
+                                stamp,
+                                account.PasswordStamp,
+                                StringComparison.Ordinal
+                            )
+                        )
                         {
                             context.RejectPrincipal();
                             await context.HttpContext.SignOutAsync(AuthSchemes.Cookie);
@@ -190,6 +189,7 @@ public static class AgentHost
             );
         });
 
+        builder.Services.AddSingleton(TimeProvider.System);
         builder.Services.AddControllers().AddApplicationPart(typeof(AgentHost).Assembly);
         builder.Services.AddSignalR();
         builder.Services.AddHealthChecks();
@@ -260,13 +260,24 @@ public static class AgentHost
         WebApplication app = builder.Build();
 
         rdpHandler = app.Services.GetRequiredService<RdpCredSspConnectionHandler>();
+        rdpLimiter = app.Services.GetRequiredService<RdpConnectionLimiter>();
 
         SettingsService settingsService = app.Services.GetRequiredService<SettingsService>();
         GuestNetworkPolicy.Configure(() => settingsService.Load().EffectiveSecurity);
         DataDirectoryHardener.Harden(AppPaths.DefaultDataDir);
-
         app.UseForwardedHeaders();
+        app.UseMiddleware<SecurityHeadersMiddleware>();
         app.UseMiddleware<HttpsEnforcementMiddleware>();
+        app.Use(
+            async (context, next) =>
+            {
+                if (context.Request.Path == "/" && Auth.VmHostRequest.IsVmHost(context))
+                    context.Request.Path = "/guac";
+                await next();
+            }
+        );
+        app.UseMiddleware<Auth.VmHostPathGuardMiddleware>();
+        app.UseRouting();
         app.UseCors();
         app.UseWebSockets(new WebSocketOptions { KeepAliveInterval = TimeSpan.FromSeconds(30) });
         app.UseMiddleware<WebSocketOriginMiddleware>();
@@ -329,8 +340,6 @@ public static class AgentHost
         app.MapPoolMetrics();
         app.MapRazorComponents<App>().AddInteractiveServerRenderMode().AllowAnonymous();
 
-        int rdpProxyPort = builder.Configuration.GetValue("VmManager:RdpProxyPort", 13389);
-        int rdpMaxConnections = builder.Configuration.GetValue("VmManager:RdpMaxConnections", 100);
         if (rdpProxyPort > 0)
         {
             RdpProxyListener rdpProxyListener = app.Services.GetRequiredService<RdpProxyListener>();
@@ -339,11 +348,7 @@ public static class AgentHost
                 {
                     try
                     {
-                        await rdpProxyListener.StartAsync(
-                            rdpProxyPort,
-                            rdpMaxConnections,
-                            cancellationToken
-                        );
+                        await rdpProxyListener.StartAsync(rdpProxyPort, cancellationToken);
                     }
                     catch (Exception ex)
                     {

@@ -6,6 +6,7 @@ public class VmOwnershipService
 {
     private readonly string _ownersPath;
     private readonly ILogger<VmOwnershipService> _logger;
+    private readonly UserService? _users;
     private static readonly object FileLock = new object();
 
     private static readonly JsonSerializerOptions WriteOptions = new JsonSerializerOptions
@@ -13,12 +14,24 @@ public class VmOwnershipService
         WriteIndented = true,
     };
 
-    public VmOwnershipService(IAppPaths paths, ILogger<VmOwnershipService> logger)
+    public VmOwnershipService(
+        IAppPaths paths,
+        ILogger<VmOwnershipService> logger,
+        UserService? users = null
+    )
     {
         ArgumentNullException.ThrowIfNull(paths);
         ArgumentNullException.ThrowIfNull(logger);
         _ownersPath = paths.VmOwnersPath;
         _logger = logger;
+        _users = users;
+    }
+
+    private string DefaultOwner()
+    {
+        if (_users == null)
+            return "admin";
+        return _users.GetPrimaryAdminUsername() ?? "";
     }
 
     public string GetOwner(string vmName)
@@ -26,7 +39,7 @@ public class VmOwnershipService
         lock (FileLock)
         {
             Dictionary<string, string> owners = LoadOwners();
-            return owners.TryGetValue(vmName, out string? owner) ? owner : "admin";
+            return owners.TryGetValue(vmName, out string? owner) ? owner : DefaultOwner();
         }
     }
 
@@ -67,7 +80,7 @@ public class VmOwnershipService
         lock (FileLock)
         {
             Dictionary<string, string> owners = LoadOwners();
-            string previousOwner = owners.TryGetValue(vmName, out string? o) ? o : "admin";
+            string previousOwner = owners.TryGetValue(vmName, out string? o) ? o : DefaultOwner();
             owners[vmName] = newOwner;
             SaveOwners(owners);
             _logger.LogInformation(

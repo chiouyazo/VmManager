@@ -13,7 +13,7 @@ public partial class ChangePasswordDialog : Window
     {
         InitializeComponent();
 
-        PasswordBox.AttachedToVisualTree += (_, _) => PasswordBox.Focus();
+        CurrentPasswordBox.AttachedToVisualTree += (_, _) => CurrentPasswordBox.Focus();
         Closing += (_, e) =>
         {
             if (!_passwordChanged)
@@ -37,8 +37,15 @@ public partial class ChangePasswordDialog : Window
         if (_isSubmitting)
             return;
 
+        string currentPassword = CurrentPasswordBox.Text ?? "";
         string password = PasswordBox.Text?.Trim() ?? "";
         string confirm = ConfirmBox.Text?.Trim() ?? "";
+
+        if (currentPassword.Length == 0)
+        {
+            ShowError("Enter your current password.");
+            return;
+        }
 
         if (password.Length < 6)
         {
@@ -58,7 +65,7 @@ public partial class ChangePasswordDialog : Window
 
         try
         {
-            await App.AgentClient!.ChangeOwnPasswordAsync(password);
+            await App.AgentClient!.ChangeOwnPasswordAsync(currentPassword, password);
             _passwordChanged = true;
             Close(true);
         }

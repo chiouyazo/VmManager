@@ -636,7 +636,7 @@ public sealed class SecurityAuthTests : IntegrationTestBase
             Http(user),
             HttpMethod.Put,
             "/api/auth/password",
-            new { newPassword = "short" }
+            new { currentPassword = AgentFixture.UserPassword, newPassword = "short" }
         );
         HttpResponseMessage create = await SendJsonAsync(
             Http(),

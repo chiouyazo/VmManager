@@ -34,14 +34,14 @@ public class BasicAuthenticationHandler : AuthenticationHandler<AuthenticationSc
         _attempts = attempts;
     }
 
-    protected override Task<AuthenticateResult> HandleAuthenticateAsync()
+    protected override async Task<AuthenticateResult> HandleAuthenticateAsync()
     {
         string? authHeader = Request.Headers.Authorization.FirstOrDefault();
         if (
             authHeader == null
             || !authHeader.StartsWith("Basic ", StringComparison.OrdinalIgnoreCase)
         )
-            return Task.FromResult(AuthenticateResult.NoResult());
+            return AuthenticateResult.NoResult();
 
         try
         {
@@ -50,7 +50,7 @@ public class BasicAuthenticationHandler : AuthenticationHandler<AuthenticationSc
             );
             int colon = decoded.IndexOf(':');
             if (colon <= 0)
-                return Task.FromResult(AuthenticateResult.Fail("Invalid credentials format"));
+                return AuthenticateResult.Fail("Invalid credentials format");
 
             string username = decoded[..colon];
             string password = decoded[(colon + 1)..];
@@ -59,20 +59,21 @@ public class BasicAuthenticationHandler : AuthenticationHandler<AuthenticationSc
             if (_throttle.IsBlocked(username, address, out TimeSpan retryAfter))
             {
                 Context.Items[ThrottledItem] = (int)Math.Ceiling(retryAfter.TotalSeconds);
-                return Task.FromResult(AuthenticateResult.Fail("Too many failed attempts"));
+                return AuthenticateResult.Fail("Too many failed attempts");
             }
 
             if (!_userService.ValidateCredentials(username, password))
             {
                 _throttle.RecordFailure(username, address);
                 _attempts.RecordFailedAttempt(username, address);
-                return Task.FromResult(AuthenticateResult.Fail("Invalid username or password"));
+                await Task.Delay(_throttle.GetFailureDelay(username), Context.RequestAborted);
+                return AuthenticateResult.Fail("Invalid username or password");
             }
             _throttle.RecordSuccess(username, address);
 
             UserAccount? account = _userService.GetByUsername(username);
             if (account == null)
-                return Task.FromResult(AuthenticateResult.Fail("User not found"));
+                return AuthenticateResult.Fail("User not found");
 
             List<Claim> claims = [new Claim(ClaimTypes.Name, account.Username)];
 
@@ -95,12 +96,12 @@ public class BasicAuthenticationHandler : AuthenticationHandler<AuthenticationSc
             ClaimsPrincipal principal = new(identity);
             AuthenticationTicket ticket = new(principal, Scheme.Name);
 
-            return Task.FromResult(AuthenticateResult.Success(ticket));
+            return AuthenticateResult.Success(ticket);
         }
         catch (Exception ex)
         {
             Logger.LogWarning(ex, "Basic authentication failed");
-            return Task.FromResult(AuthenticateResult.Fail("Invalid authorization header"));
+            return AuthenticateResult.Fail("Invalid authorization header");
         }
     }
 

@@ -1,5 +1,7 @@
+@using VmManager.Agent.Auth
 @using VmManager.Agent.Services
 @inject UserService UserService
+@inject BasicAuthStateProvider AuthState
 
 <MudDialog>
     <DialogContent>
@@ -8,7 +10,7 @@
             <MudAlert Severity="Severity.Error" Class="mb-4" Dense="true">@_error</MudAlert>
         }
 
-        <MudCheckBox @bind-Value="_isAdmin" Label="Administrator" Class="mb-4" />
+        <MudCheckBox @bind-Value="_isAdmin" Label="Administrator" Class="mb-4" Disabled="!_actor.IsAdmin" />
         <MudNumericField @bind-Value="_maxVms" Label="Max VMs (0 = unlimited)" Min="0" Class="mb-4" />
 
         <MudText Typo="Typo.subtitle2" Class="mb-2">VM Permissions</MudText>
@@ -17,6 +19,7 @@
             {
                 <MudCheckBox T="bool" Value="_permissions.Contains(perm)"
                              ValueChanged="v => TogglePermission(perm, v)"
+                             Disabled="!CanChange(perm)"
                              Label="@FormatPermission(perm)" />
             }
         </MudStack>
@@ -27,6 +30,7 @@
             {
                 <MudCheckBox T="bool" Value="_permissions.Contains(perm)"
                              ValueChanged="v => TogglePermission(perm, v)"
+                             Disabled="!CanChange(perm)"
                              Label="@FormatPermission(perm)" />
             }
         </MudStack>
@@ -37,6 +41,7 @@
             {
                 <MudCheckBox T="bool" Value="_permissions.Contains(perm)"
                              ValueChanged="v => TogglePermission(perm, v)"
+                             Disabled="!CanChange(perm)"
                              Label="@FormatPermission(perm)" />
             }
         </MudStack>
@@ -47,6 +52,7 @@
             {
                 <MudCheckBox T="bool" Value="_permissions.Contains(perm)"
                              ValueChanged="v => TogglePermission(perm, v)"
+                             Disabled="!CanChange(perm)"
                              Label="@FormatPermission(perm)" />
             }
         </MudStack>
@@ -62,6 +68,7 @@
     private bool _isAdmin;
     private int _maxVms;
     private HashSet<string> _permissions = new HashSet<string>();
+    private UserAccount _actor = new UserAccount();
 
     private static readonly string[] _vmPermissions =
     {
@@ -97,9 +104,15 @@
 
     protected override void OnInitialized()
     {
+        _actor = UserActors.FromPrincipal(UserService, AuthState.CurrentPrincipal);
         _isAdmin = User.IsAdmin;
         _maxVms = User.MaxVms;
         _permissions = new HashSet<string>(User.Permissions);
+    }
+
+    private bool CanChange(string permission)
+    {
+        return _actor.IsAdmin || _actor.Permissions.Contains(permission) || User.Permissions.Contains(permission);
     }
 
     private void TogglePermission(string permission, bool enabled)
@@ -121,8 +134,8 @@
     {
         try
         {
-            UserService.UpdatePermissions(User.Username, _permissions);
-            UserService.UpdateAdmin(User.Username, _isAdmin);
+            UserService.UpdateAdmin(User.Username, _isAdmin, _actor);
+            UserService.UpdatePermissions(User.Username, _permissions, _actor);
             UserService.UpdateMaxVms(User.Username, _maxVms);
             MudDialog.Close(DialogResult.Ok(true));
         }

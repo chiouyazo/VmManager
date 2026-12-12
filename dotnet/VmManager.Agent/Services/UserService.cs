@@ -12,6 +12,7 @@ public class UserService
     private readonly ILogger<UserService> _logger;
     private static readonly object FileLock = new object();
     private static readonly TimeSpan AuthCacheLifetime = TimeSpan.FromSeconds(60);
+    private static readonly string DummySalt = GenerateSalt();
 
     private static readonly JsonSerializerOptions WriteOptions = new JsonSerializerOptions
     {
@@ -43,6 +44,7 @@ public class UserService
         _credentialsPath = Path.Combine(paths.AppDataDir, "api-credentials.txt");
         _logger = logger;
         EnsureAdminExists();
+        RemoveStaleCredentialsFile();
     }
 
     public List<UserAccount> GetAll()
@@ -59,6 +61,18 @@ public class UserService
         {
             UserAccount? user = FindUser(LoadUsers(), username);
             return user == null ? null : Clone(user);
+        }
+    }
+
+    public string? GetPrimaryAdminUsername()
+    {
+        lock (FileLock)
+        {
+            return LoadUsers()
+                .Where(u => u.IsAdmin)
+                .OrderBy(u => u.CreatedAt)
+                .Select(u => u.Username)
+                .FirstOrDefault();
         }
     }
 
@@ -88,11 +102,64 @@ public class UserService
         );
     }
 
+    private static UserAccount? ResolveActor(List<UserAccount> users, UserAccount? actor)
+    {
+        if (actor == null)
+            return null;
+        bool isAdmin = actor.IsAdmin;
+        HashSet<string> permissions = isAdmin ? [.. Permission.All] : [.. actor.Permissions];
+        if (!string.IsNullOrEmpty(actor.Id))
+        {
+            UserAccount? stored = users.FirstOrDefault(u =>
+                string.Equals(u.Id, actor.Id, StringComparison.Ordinal)
+            );
+            if (stored == null)
+                throw new UserAuthorizationException("The acting user no longer exists");
+            isAdmin &= stored.IsAdmin;
+            permissions.IntersectWith(stored.IsAdmin ? Permission.All : stored.Permissions);
+        }
+        if (!isAdmin && !permissions.Contains(Permission.UsersManage))
+            throw new UserAuthorizationException("Not allowed to manage users");
+        return new UserAccount
+        {
+            Id = actor.Id,
+            Username = actor.Username,
+            IsAdmin = isAdmin,
+            Permissions = permissions,
+        };
+    }
+
+    private static UserAccount? AuthorizeTarget(
+        List<UserAccount> users,
+        UserAccount? actor,
+        UserAccount target
+    )
+    {
+        UserAccount? current = ResolveActor(users, actor);
+        if (current != null && target.IsAdmin && !current.IsAdmin)
+            throw new UserAuthorizationException(
+                "Only administrators may modify administrator accounts"
+            );
+        return current;
+    }
+
+    private static void RequireGrantable(UserAccount? current, IEnumerable<string> permissions)
+    {
+        if (current == null || current.IsAdmin)
+            return;
+        string? missing = permissions.FirstOrDefault(p => !current.Permissions.Contains(p));
+        if (missing != null)
+            throw new UserAuthorizationException(
+                "Cannot grant a permission you do not hold: " + missing
+            );
+    }
+
     public UserAccount CreateUser(
         string username,
         string password,
         HashSet<string> permissions,
-        bool isAdmin
+        bool isAdmin,
+        UserAccount? actor = null
     )
     {
         if (!isAdmin && !EmailValidator.IsValid(username))
@@ -103,6 +170,12 @@ public class UserService
         lock (FileLock)
         {
             List<UserAccount> users = LoadUsers();
+            UserAccount? current = ResolveActor(users, actor);
+            if (current != null && isAdmin && !current.IsAdmin)
+                throw new UserAuthorizationException(
+                    "Only administrators may create administrator accounts"
+                );
+            RequireGrantable(current, permissions);
             CheckIdentifierAvailable(users, username, null);
 
             string salt = GenerateSalt();
@@ -128,7 +201,7 @@ public class UserService
         }
     }
 
-    public void DeleteUser(string username)
+    public void DeleteUser(string username, UserAccount? actor = null)
     {
         string removedName;
         lock (FileLock)
@@ -139,6 +212,9 @@ public class UserService
             );
             if (target == null)
                 throw new InvalidOperationException("User not found: " + username);
+            UserAccount? current = AuthorizeTarget(users, actor, target);
+            if (current != null && string.Equals(current.Id, target.Id, StringComparison.Ordinal))
+                throw new UserAuthorizationException("Cannot delete your own account");
             removedName = target.Username;
             users.Remove(target);
             SaveUsers(users);
@@ -147,7 +223,11 @@ public class UserService
         UserChanged?.Invoke(removedName, UserChangeKind.Deleted);
     }
 
-    public void UpdatePermissions(string username, HashSet<string> permissions)
+    public void UpdatePermissions(
+        string username,
+        HashSet<string> permissions,
+        UserAccount? actor = null
+    )
     {
         lock (FileLock)
         {
@@ -157,12 +237,14 @@ public class UserService
             );
             if (user == null)
                 throw new InvalidOperationException("User not found: " + username);
+            UserAccount? current = AuthorizeTarget(users, actor, user);
+            RequireGrantable(current, permissions.Where(p => !user.Permissions.Contains(p)));
             user.Permissions = permissions;
             SaveUsers(users);
         }
     }
 
-    public void UpdateAdmin(string username, bool isAdmin)
+    public void UpdateAdmin(string username, bool isAdmin, UserAccount? actor = null)
     {
         lock (FileLock)
         {
@@ -172,12 +254,17 @@ public class UserService
             );
             if (user == null)
                 throw new InvalidOperationException("User not found: " + username);
+            UserAccount? current = AuthorizeTarget(users, actor, user);
+            if (current != null && !current.IsAdmin && user.IsAdmin != isAdmin)
+                throw new UserAuthorizationException(
+                    "Only administrators may change the administrator flag"
+                );
             user.IsAdmin = isAdmin;
             SaveUsers(users);
         }
     }
 
-    public void SetMustChangePassword(string username, bool mustChange)
+    public void SetMustChangePassword(string username, bool mustChange, UserAccount? actor = null)
     {
         lock (FileLock)
         {
@@ -187,12 +274,13 @@ public class UserService
             );
             if (user == null)
                 throw new InvalidOperationException("User not found: " + username);
+            AuthorizeTarget(users, actor, user);
             user.MustChangePassword = mustChange;
             SaveUsers(users);
         }
     }
 
-    public void UpdateEmail(string username, string email)
+    public void UpdateEmail(string username, string email, UserAccount? actor = null)
     {
         if (!string.IsNullOrWhiteSpace(email) && !EmailValidator.IsValid(email))
             throw new InvalidOperationException("Invalid email address: " + email);
@@ -203,6 +291,7 @@ public class UserService
             UserAccount? user = FindUser(users, username);
             if (user == null)
                 throw new InvalidOperationException("User not found: " + username);
+            AuthorizeTarget(users, actor, user);
             if (!string.IsNullOrWhiteSpace(email))
                 CheckIdentifierAvailable(users, email, username);
             user.Email = email;
@@ -210,7 +299,11 @@ public class UserService
         }
     }
 
-    public void UpdateDisplayUsername(string username, string displayUsername)
+    public void UpdateDisplayUsername(
+        string username,
+        string displayUsername,
+        UserAccount? actor = null
+    )
     {
         lock (FileLock)
         {
@@ -218,6 +311,7 @@ public class UserService
             UserAccount? user = FindUser(users, username);
             if (user == null)
                 throw new InvalidOperationException("User not found: " + username);
+            AuthorizeTarget(users, actor, user);
             if (!string.IsNullOrWhiteSpace(displayUsername))
                 CheckIdentifierAvailable(users, displayUsername, username);
             user.DisplayUsername = displayUsername.Trim();
@@ -286,7 +380,8 @@ public class UserService
             UserAccount? user = FindUser(LoadUsers(), username);
             if (user == null)
             {
-                _logger.LogWarning("Login failed: user not found for [{Username}]", username);
+                _ = HashPassword(password, DummySalt);
+                _logger.LogWarning("Login failed: unknown user");
                 return false;
             }
             salt = user.Salt;
@@ -342,7 +437,7 @@ public class UserService
             )
         );
 
-    public void RenameUser(string oldUsername, string newUsername)
+    public void RenameUser(string oldUsername, string newUsername, UserAccount? actor = null)
     {
         lock (FileLock)
         {
@@ -352,6 +447,7 @@ public class UserService
             );
             if (user == null)
                 throw new InvalidOperationException("User not found: " + oldUsername);
+            AuthorizeTarget(users, actor, user);
             if (
                 users.Any(u =>
                     string.Equals(u.Username, newUsername, StringComparison.OrdinalIgnoreCase)
@@ -371,7 +467,17 @@ public class UserService
         UserChanged?.Invoke(oldUsername, UserChangeKind.Renamed);
     }
 
-    public void ChangePassword(string username, string newPassword)
+    public bool TryChangeOwnPassword(string username, string currentPassword, string newPassword)
+    {
+        if (
+            string.IsNullOrEmpty(currentPassword) || !ValidateCredentials(username, currentPassword)
+        )
+            return false;
+        ChangePassword(username, newPassword);
+        return true;
+    }
+
+    public void ChangePassword(string username, string newPassword, UserAccount? actor = null)
     {
         string changed;
         lock (FileLock)
@@ -380,6 +486,11 @@ public class UserService
             UserAccount? user = FindUser(users, username);
             if (user == null)
                 throw new InvalidOperationException("User not found: " + username);
+            UserAccount? current = AuthorizeTarget(users, actor, user);
+            if (current != null && string.Equals(current.Id, user.Id, StringComparison.Ordinal))
+                throw new UserAuthorizationException(
+                    "Your own password can only be changed with the current password"
+                );
             user.Salt = GenerateSalt();
             user.PasswordHash = HashPassword(newPassword, user.Salt);
             user.NtHash = ComputeNtHashHex(newPassword);
@@ -454,10 +565,30 @@ public class UserService
 
             Directory.CreateDirectory(Path.GetDirectoryName(_credentialsPath)!);
             File.WriteAllText(_credentialsPath, "admin:" + password);
+            DataDirectoryHardener.HardenFile(_credentialsPath);
             _logger.LogInformation(
                 "Generated admin user. Credentials written to {Path}",
                 _credentialsPath
             );
+        }
+    }
+
+    private void RemoveStaleCredentialsFile()
+    {
+        try
+        {
+            if (!File.Exists(_credentialsPath))
+                return;
+            string content = File.ReadAllText(_credentialsPath).Trim();
+            int colon = content.IndexOf(':');
+            bool stillValid =
+                colon > 0 && ValidateCredentials(content[..colon], content[(colon + 1)..]);
+            if (!stillValid)
+                File.Delete(_credentialsPath);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _logger.LogWarning(ex, "Could not clean up {Path}", _credentialsPath);
         }
     }
 

@@ -1,5 +1,7 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using VmManager.Agent.Auth;
+using VmManager.Agent.Controllers.RequestModels;
 using VmManager.Agent.Services;
 using VmManager.Contracts.Models;
 
@@ -15,7 +17,6 @@ public class UsersController : ControllerBase
     private readonly QuotaService _quotaService;
     private readonly EmailService _emailService;
     private readonly SettingsService _settingsService;
-    private readonly AuthorizationService _authorization;
     private readonly ILogger<UsersController> _logger;
 
     public UsersController(
@@ -24,7 +25,6 @@ public class UsersController : ControllerBase
         QuotaService quotaService,
         EmailService emailService,
         SettingsService settingsService,
-        AuthorizationService authorization,
         ILogger<UsersController> logger
     )
     {
@@ -33,10 +33,8 @@ public class UsersController : ControllerBase
         ArgumentNullException.ThrowIfNull(quotaService);
         ArgumentNullException.ThrowIfNull(emailService);
         ArgumentNullException.ThrowIfNull(settingsService);
-        ArgumentNullException.ThrowIfNull(authorization);
         ArgumentNullException.ThrowIfNull(logger);
         _settingsService = settingsService;
-        _authorization = authorization;
         _userService = userService;
         _sharingService = sharingService;
         _quotaService = quotaService;
@@ -44,8 +42,7 @@ public class UsersController : ControllerBase
         _logger = logger;
     }
 
-    private bool IsProtectedAdminTarget(string username) =>
-        !User.IsInRole("Admin") && _userService.GetByUsername(username)?.IsAdmin == true;
+    private UserAccount Actor => UserActors.FromPrincipal(_userService, User);
 
     [HttpGet]
     [ProducesResponseType(typeof(List<AuthenticatedUser>), 200)]
@@ -79,8 +76,6 @@ public class UsersController : ControllerBase
         );
         if (passwordError != null)
             return BadRequest(new { error = passwordError });
-        if (request.IsAdmin && !User.IsInRole("Admin"))
-            return Forbid();
 
         try
         {
@@ -92,7 +87,8 @@ public class UsersController : ControllerBase
                 request.Username,
                 request.Password,
                 validPermissions,
-                request.IsAdmin
+                request.IsAdmin,
+                Actor
             );
 
             return Created(
@@ -104,6 +100,10 @@ public class UsersController : ControllerBase
                     Permissions = account.IsAdmin ? Permission.All : account.Permissions,
                 }
             );
+        }
+        catch (UserAuthorizationException)
+        {
+            return Forbid();
         }
         catch (InvalidOperationException ex)
         {
@@ -119,14 +119,16 @@ public class UsersController : ControllerBase
         string currentUser = User.Identity?.Name ?? "";
         if (string.Equals(username, currentUser, StringComparison.OrdinalIgnoreCase))
             return BadRequest(new { error = "Cannot delete your own account" });
-        if (IsProtectedAdminTarget(username))
-            return Forbid();
 
         try
         {
-            _userService.DeleteUser(username);
+            _userService.DeleteUser(username, Actor);
             _sharingService.RemoveAllSharesForUser(username);
             return NoContent();
+        }
+        catch (UserAuthorizationException)
+        {
+            return Forbid();
         }
         catch (InvalidOperationException ex)
         {
@@ -142,26 +144,21 @@ public class UsersController : ControllerBase
         [FromBody] UpdatePermissionsRequest request
     )
     {
-        if (
-            IsProtectedAdminTarget(username) || (request.IsAdmin == true && !User.IsInRole("Admin"))
-        )
-            return Forbid();
-
         try
         {
+            UserAccount actor = Actor;
             HashSet<string> validPermissions = request
                 .Permissions.Where(p => Permission.All.Contains(p))
                 .ToHashSet();
-            if (
-                !User.IsInRole("Admin")
-                && validPermissions.Any(p => !_authorization.HasPermission(User, p))
-            )
-                return Forbid();
 
-            _userService.UpdatePermissions(username, validPermissions);
             if (request.IsAdmin.HasValue)
-                _userService.UpdateAdmin(username, request.IsAdmin.Value);
+                _userService.UpdateAdmin(username, request.IsAdmin.Value, actor);
+            _userService.UpdatePermissions(username, validPermissions, actor);
             return NoContent();
+        }
+        catch (UserAuthorizationException)
+        {
+            return Forbid();
         }
         catch (InvalidOperationException ex)
         {
@@ -176,17 +173,18 @@ public class UsersController : ControllerBase
     {
         if (string.IsNullOrWhiteSpace(request.NewUsername))
             return BadRequest(new { error = "New username is required" });
-        if (IsProtectedAdminTarget(username))
-            return Forbid();
-
         UserAccount? user = _userService.GetByUsername(username);
         if (user != null && !user.IsAdmin && !EmailValidator.IsValid(request.NewUsername))
             return BadRequest(new { error = "Username must be a valid email address" });
 
         try
         {
-            _userService.RenameUser(username, request.NewUsername);
+            _userService.RenameUser(username, request.NewUsername, Actor);
             return NoContent();
+        }
+        catch (UserAuthorizationException)
+        {
+            return Forbid();
         }
         catch (InvalidOperationException ex)
         {
@@ -205,13 +203,15 @@ public class UsersController : ControllerBase
         );
         if (passwordError != null)
             return BadRequest(new { error = passwordError });
-        if (IsProtectedAdminTarget(username))
-            return Forbid();
 
         try
         {
-            _userService.ChangePassword(username, request.NewPassword);
+            _userService.ChangePassword(username, request.NewPassword, Actor);
             return NoContent();
+        }
+        catch (UserAuthorizationException)
+        {
+            return Forbid();
         }
         catch (InvalidOperationException ex)
         {
@@ -227,6 +227,8 @@ public class UsersController : ControllerBase
         UserAccount? user = _userService.GetByUsername(username);
         if (user == null)
             return BadRequest(new { error = "User not found" });
+        if (user.IsAdmin && !User.IsInRole("Admin"))
+            return Forbid();
 
         string? email = user.IsAdmin
             ? (string.IsNullOrWhiteSpace(user.Email) ? null : user.Email)
@@ -236,8 +238,16 @@ public class UsersController : ControllerBase
             return BadRequest(new { error = "User has no valid email address" });
 
         string tempPassword = GenerateTempPassword();
-        _userService.ChangePassword(username, tempPassword);
-        _userService.SetMustChangePassword(username, true);
+        try
+        {
+            UserAccount actor = Actor;
+            _userService.ChangePassword(username, tempPassword, actor);
+            _userService.SetMustChangePassword(username, true, actor);
+        }
+        catch (UserAuthorizationException)
+        {
+            return Forbid();
+        }
 
         string loginUrl =
             PublicUrl.Resolve(_settingsService.Load(), $"{Request.Scheme}://{Request.Host}")
@@ -273,8 +283,12 @@ public class UsersController : ControllerBase
     {
         try
         {
-            _userService.UpdateEmail(username, request.Email);
+            _userService.UpdateEmail(username, request.Email, Actor);
             return NoContent();
+        }
+        catch (UserAuthorizationException)
+        {
+            return Forbid();
         }
         catch (InvalidOperationException ex)
         {

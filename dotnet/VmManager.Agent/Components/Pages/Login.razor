@@ -1,10 +1,12 @@
 @page "/login"
 @layout Components.Layout.LoginLayout
 @attribute [AllowAnonymous]
+@using VmManager.Agent.Auth
 @inject Components.Auth.BasicAuthStateProvider AuthState
 @inject NavigationManager Navigation
 
 <form method="post" action="/auth/login">
+    <input type="hidden" name="returnUrl" value="@ReturnPath" />
     <MudCard Width="500px" Class="pa-5">
         <MudCardHeader>
             <MudText Typo="Typo.h5">VmManager</MudText>
@@ -39,9 +41,17 @@
     [SupplyParameterFromQuery(Name = "error")]
     private string? Error { get; set; }
 
+    [SupplyParameterFromQuery(Name = "returnUrl")]
+    private string? ReturnPath { get; set; }
+
     protected override void OnInitialized()
     {
         if (AuthState.CurrentUsername != "")
-            Navigation.NavigateTo(AuthState.MustChangePassword ? "/change-password" : "/vms");
+            Navigation.NavigateTo(
+                AuthState.MustChangePassword
+                    ? "/change-password"
+                    : ReturnUrl.Resolve(ReturnPath, "/vms"),
+                forceLoad: true
+            );
     }
 }

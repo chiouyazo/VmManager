@@ -1,7 +1,11 @@
 using VmManager.Agent.Services;
+using VmManager.Agent.Services.Helper;
 using VmManager.Agent.Services.Monitoring;
 using VmManager.Agent.Services.Monitoring.Checks;
 using VmManager.Agent.Services.Rdp;
+using VmManager.Agent.Services.Rdp.Web;
+using VmManager.Agent.Services.Rdp.WebTunnel;
+using VmManager.Agent.Services.Rdp.WebTunnel.Tunnel;
 using VmManager.Backends.Kvm;
 using VmManager.Backends.Proxmox;
 using VmManager.Catalog.Shared;
@@ -78,6 +82,14 @@ public static class AgentServiceCollectionExtensions
         services.AddSingleton<RdpTcpRelay>();
         services.AddSingleton<RdpSessionStore>();
         services.AddSingleton<RdpProxyListener>();
+        services.AddSingleton<RdpConnectionLimiter>(sp =>
+        {
+            IConfiguration configuration = sp.GetRequiredService<IConfiguration>();
+            return new RdpConnectionLimiter(
+                configuration.GetValue("VmManager:RdpMaxConnections", 100),
+                configuration.GetValue("VmManager:RdpMaxConnectionsPerAddress", 20)
+            );
+        });
         services.AddSingleton<CertificateFactory>();
         services.AddSingleton<ClientCredSspHandler>();
         services.AddSingleton<VmCredSspHandler>();
@@ -108,6 +120,7 @@ public static class AgentServiceCollectionExtensions
         services.AddSingleton<VmStopTracker>();
         services.AddSingleton<LoginAttemptTracker>();
         services.AddSingleton<LoginThrottle>();
+        services.AddSingleton<HostHandoffStore>();
         services.AddSingleton<MonitoringService>();
         services.AddHostedService<MonitoringService>(sp =>
             sp.GetRequiredService<MonitoringService>()
@@ -122,6 +135,14 @@ public static class AgentServiceCollectionExtensions
         services.AddSingleton<IMonitoringCheck, AgentHealthMonitorCheck>();
         services.AddSingleton<IMonitoringCheck, CapacityMonitorCheck>();
         services.AddSingleton<IMonitoringCheck, LoginMonitorCheck>();
+
+        services.AddSingleton<VmAccessResolverService>();
+        services.AddSingleton<ShareStore>();
+        services.AddSingleton<SessionRegistry>();
+        services.AddSingleton<GuacAccessChecker>();
+        services.AddSingleton<TunnelHandler>();
+        services.AddOptions<GuacOptions>().BindConfiguration(GuacOptions.SectionName);
+        services.AddHostedService<GuacdContainerService>();
 
         return services;
     }

@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Net;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using Microsoft.Extensions.Logging;
@@ -8,6 +9,10 @@ namespace VmManager.Agent.Services.Rdp;
 
 public sealed class CertificateFactory
 {
+    public const int MaxCachedHosts = 256;
+    private const int MaxHostnameLength = 253;
+
+    private readonly object _createGate = new object();
     private readonly ConcurrentDictionary<string, X509Certificate2> _byHost = new(
         StringComparer.OrdinalIgnoreCase
     );
@@ -31,11 +36,55 @@ public sealed class CertificateFactory
     /// Returns a certificate whose CN + SAN match <paramref name="sniHostname"/>.
     /// Falls back to the default certificate when no SNI hostname was provided.
     /// </summary>
-    public X509Certificate2 GetCertificateForHost(string? sniHostname)
+    public X509Certificate2 GetCertificateForHost(
+        string? sniHostname,
+        Func<string, bool> isKnownHost
+    )
     {
-        if (string.IsNullOrWhiteSpace(sniHostname))
+        ArgumentNullException.ThrowIfNull(isKnownHost);
+        if (string.IsNullOrWhiteSpace(sniHostname) || !IsValidHostname(sniHostname))
             return _default;
-        return _byHost.GetOrAdd(sniHostname, h => LoadOrCreate(FileKey(h), h, h));
+        if (_byHost.TryGetValue(sniHostname, out X509Certificate2? cached))
+            return cached;
+        if (!isKnownHost(sniHostname))
+            return _default;
+
+        lock (_createGate)
+        {
+            if (_byHost.TryGetValue(sniHostname, out cached))
+                return cached;
+            if (_byHost.Count >= MaxCachedHosts)
+            {
+                _logger.LogWarning(
+                    "RDP certificate cache full ({Max}); using default certificate for '{Host}'",
+                    MaxCachedHosts,
+                    sniHostname
+                );
+                return _default;
+            }
+            X509Certificate2 created = LoadOrCreate(FileKey(sniHostname), sniHostname, sniHostname);
+            _byHost[sniHostname] = created;
+            return created;
+        }
+    }
+
+    public static bool IsValidHostname(string hostname)
+    {
+        if (hostname.Length is 0 or > MaxHostnameLength)
+            return false;
+        if (IPAddress.TryParse(hostname, out _))
+            return false;
+        foreach (string label in hostname.Split('.'))
+        {
+            if (label.Length is 0 or > 63 || label[0] == '-' || label[^1] == '-')
+                return false;
+            foreach (char c in label)
+            {
+                if (!char.IsAsciiLetterOrDigit(c) && c != '-')
+                    return false;
+            }
+        }
+        return true;
     }
 
     private X509Certificate2 LoadOrCreate(string fileKey, string commonName, string? dnsSan)

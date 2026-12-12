@@ -2,7 +2,10 @@ using System.Net.Security;
 using System.Net.Sockets;
 using System.Security.Claims;
 using System.Security.Cryptography.X509Certificates;
+using VmManager.Agent.Auth;
+using VmManager.Agent.Services.Helper;
 using VmManager.Agent.Services.Monitoring;
+using VmManager.Backends.Shared;
 using VmManager.Contracts.Models;
 
 namespace VmManager.Agent.Services.Rdp;
@@ -27,6 +30,8 @@ public sealed class RdpCredSspConnectionHandler
     private readonly IVmTrackingService _vmTrackingService;
     private readonly VmCredentialStore _vmCredentialStore;
     private readonly RdpTicketStore _ticketStore;
+    private readonly VmAccessResolverService _accessResolverService;
+    private readonly LoginThrottle _loginThrottle;
 
     public RdpCredSspConnectionHandler(
         ILogger<RdpCredSspConnectionHandler> logger,
@@ -42,9 +47,12 @@ public sealed class RdpCredSspConnectionHandler
         LoginAttemptTracker loginAttemptTracker,
         IVmTrackingService vmTrackingService,
         VmCredentialStore vmCredentialStore,
-        RdpTicketStore ticketStore
+        RdpTicketStore ticketStore,
+        VmAccessResolverService accessResolverService,
+        LoginThrottle loginThrottle
     )
     {
+        ArgumentNullException.ThrowIfNull(loginThrottle);
         ArgumentNullException.ThrowIfNull(ticketStore);
         ArgumentNullException.ThrowIfNull(logger);
         ArgumentNullException.ThrowIfNull(clientHandler);
@@ -73,21 +81,29 @@ public sealed class RdpCredSspConnectionHandler
         _vmTrackingService = vmTrackingService;
         _vmCredentialStore = vmCredentialStore;
         _ticketStore = ticketStore;
+        _accessResolverService = accessResolverService;
+        _loginThrottle = loginThrottle;
     }
 
     public async Task HandleConnectionAsync(
         Stream clientStream,
+        string? remoteAddress,
         CancellationToken cancellationToken
     )
     {
         try
         {
-            // Read client X.224 Connection Request
             _logger.LogDebug("Reading client X.224 Connection Request...");
-            byte[] x224Payload = await X224Handler.ReadPayloadAsync(
-                clientStream,
-                cancellationToken
-            );
+            byte[] x224Payload;
+            using (
+                CancellationTokenSource x224Cts = RdpTimeouts.CreateLinked(
+                    cancellationToken,
+                    RdpTimeouts.X224
+                )
+            )
+            {
+                x224Payload = await X224Handler.ReadPayloadAsync(clientStream, x224Cts.Token);
+            }
             _logger.LogDebug(
                 "Client X.224 payload: {Length} bytes, hex={Hex}",
                 x224Payload.Length,
@@ -106,6 +122,7 @@ public sealed class RdpCredSspConnectionHandler
                 await _clientHandler.PerformTlsHandshakeAsync(
                     clientStream,
                     _certificateFactory,
+                    IsKnownRdpHost,
                     cancellationToken
                 );
             _logger.LogDebug(
@@ -127,7 +144,9 @@ public sealed class RdpCredSspConnectionHandler
             string username;
             try
             {
-                (vmName, username) = ResolveVmAndUsername(authResult);
+                (vmName, username) = _accessResolverService.ResolveVmAndUsernameFromRequest(
+                    authResult
+                );
             }
             catch (InvalidOperationException ex)
             {
@@ -143,6 +162,18 @@ public sealed class RdpCredSspConnectionHandler
                 authResult.Username,
                 authResult.Domain
             );
+
+            if (_loginThrottle.IsBlocked(username, remoteAddress, out TimeSpan retryAfter))
+            {
+                _logger.LogWarning(
+                    "RDP login for {Username} from {Address} blocked for {Seconds}s",
+                    username,
+                    remoteAddress,
+                    (int)retryAfter.TotalSeconds
+                );
+                await SendCredSspError(clientSsl, SecELogonDenied, cancellationToken);
+                return;
+            }
 
             string? ticketName = RdpTicketStore.ExtractTicketUsername(username);
             byte[]? ntHash =
@@ -161,6 +192,7 @@ public sealed class RdpCredSspConnectionHandler
                         "User {Username} has no NT hash (needs password reset or login)",
                         username
                     );
+                _loginThrottle.RecordFailure(username, remoteAddress);
                 await SendCredSspError(clientSsl, SecELogonDenied, cancellationToken);
                 return;
             }
@@ -176,7 +208,8 @@ public sealed class RdpCredSspConnectionHandler
 
             if (!_clientHandler.VerifyClientPubKeyAuth(authResult, authResult.RawCredSspAuth, cert))
             {
-                _loginAttemptTracker.RecordFailedAttempt(username);
+                _loginAttemptTracker.RecordFailedAttempt(username, remoteAddress);
+                _loginThrottle.RecordFailure(username, remoteAddress);
                 if (ticketName != null)
                     _ticketStore.RecordFailure(ticketName);
                 _logger.LogWarning(
@@ -186,6 +219,8 @@ public sealed class RdpCredSspConnectionHandler
                 await SendCredSspError(clientSsl, SecELogonDenied, cancellationToken);
                 return;
             }
+
+            _loginThrottle.RecordSuccess(username, remoteAddress);
 
             if (ticketName != null)
             {
@@ -246,6 +281,24 @@ public sealed class RdpCredSspConnectionHandler
             if (string.IsNullOrEmpty(vmIp))
             {
                 _logger.LogWarning("Cannot resolve IP for VM {VmName}", vmName);
+                await SendCredSspError(clientSsl, SecELogonDenied, cancellationToken);
+                return;
+            }
+
+            if (
+                !GuestNetworkPolicy.IsAllowed(
+                    vmIp,
+                    _settingsService.Load().EffectiveSecurity,
+                    out string rejectReason
+                )
+            )
+            {
+                _logger.LogWarning(
+                    "RDP to {VmName} refused, address {VmIp} rejected: {Reason}",
+                    vmName,
+                    vmIp,
+                    rejectReason
+                );
                 await SendCredSspError(clientSsl, SecELogonDenied, cancellationToken);
                 return;
             }
@@ -363,51 +416,20 @@ public sealed class RdpCredSspConnectionHandler
         {
             _logger.LogDebug("RDP connection closed: {Message}", ex.Message);
         }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            _logger.LogWarning("RDP handshake from {Address} timed out", remoteAddress);
+        }
         catch (Exception ex)
         {
             _logger.LogError(ex, "RDP CredSSP connection error");
         }
     }
 
-    private (string VmName, string Username) ResolveVmAndUsername(ClientAuthResult authResult)
-    {
-        AppSettings settings = _settingsService.Load();
-
-        // Mode 1: SNI hostname (e.g. myVm.lab.myDomain.com)
-        if (
-            !string.IsNullOrEmpty(authResult.SniHostname)
-            && !string.IsNullOrEmpty(settings.RdpDomainSuffix)
-        )
-        {
-            string suffix = "." + settings.RdpDomainSuffix.TrimStart('.');
-            if (authResult.SniHostname.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
-            {
-                string vmName = authResult.SniHostname[..^suffix.Length];
-                string resolvedUsername = authResult.Username;
-                if (
-                    _userService.GetByUsername(resolvedUsername) == null
-                    && !string.IsNullOrEmpty(authResult.Domain)
-                )
-                {
-                    resolvedUsername = authResult.Domain + "\\" + authResult.Username;
-                }
-                return (vmName, resolvedUsername);
-            }
-        }
-
-        // Mode 2: Username prefix (e.g. myVm:meow@purr.de)
-        int colonIndex = authResult.Username.IndexOf(':');
-        if (colonIndex > 0)
-        {
-            string vmName = authResult.Username[..colonIndex];
-            string username = authResult.Username[(colonIndex + 1)..];
-            return (vmName, username);
-        }
-
-        throw new InvalidOperationException(
-            "Cannot determine VM name. Use vmName:username format or configure RdpDomainSuffix for DNS mode."
-        );
-    }
+    private bool IsKnownRdpHost(string host) =>
+        _accessResolverService.ResolveVmNameFromHost(host) is string vmName
+        && vmName.Length > 0
+        && !vmName.Contains('.');
 
     private static async Task SendCredSspError(
         SslStream clientSsl,

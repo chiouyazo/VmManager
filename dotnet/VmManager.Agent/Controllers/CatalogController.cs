@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using VmManager.Agent.Controllers.RequestModels;
 using VmManager.Agent.Services;
 using VmManager.Backends.Shared;
 using VmManager.Contracts.Models;

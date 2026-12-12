@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using VmManager.Agent.Controllers.RequestModels;
 using VmManager.Agent.Services;
 
 namespace VmManager.Agent.Controllers;

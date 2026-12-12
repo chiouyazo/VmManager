@@ -87,9 +87,13 @@
                 }
             </MudNavGroup>
 
-            <MudNavLink Href="/auth/logout" ForceLoad="true" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Filled.Logout">
-                <MudText Typo="Typo.caption">Logout</MudText>
-            </MudNavLink>
+            <form method="post" action="/auth/logout">
+                <MudButton ButtonType="ButtonType.Submit" Variant="Variant.Text" FullWidth="true"
+                           StartIcon="@Icons.Material.Filled.Logout" Class="px-4"
+                           Style="justify-content: flex-start; text-transform: none;">
+                    <MudText Typo="Typo.caption">Logout</MudText>
+                </MudButton>
+            </form>
         </MudNavMenu>
     </MudDrawer>
 
@@ -168,16 +172,23 @@
         AuthenticationState state = await AuthState.GetAuthenticationStateAsync();
         _user = state.User;
         TaskManager.TasksChanged += OnTasksChanged;
+        Navigation.LocationChanged += OnLocationChanged;
         RefreshTasks();
+        RedirectIfPasswordChangeRequired();
+    }
 
+    private void OnLocationChanged(object? sender, LocationChangedEventArgs e)
+    {
+        RedirectIfPasswordChangeRequired();
+    }
+
+    private void RedirectIfPasswordChangeRequired()
+    {
         bool onChangePassword = Navigation
             .ToBaseRelativePath(Navigation.Uri)
             .StartsWith("change-password", StringComparison.OrdinalIgnoreCase);
         if (AuthState.MustChangePassword && !onChangePassword)
-        {
             Navigation.NavigateTo("/change-password");
-            return;
-        }
     }
 
     private void OnTasksChanged()
@@ -229,5 +240,6 @@
     public void Dispose()
     {
         TaskManager.TasksChanged -= OnTasksChanged;
+        Navigation.LocationChanged -= OnLocationChanged;
     }
 }

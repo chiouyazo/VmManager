@@ -533,9 +533,9 @@ public sealed class AgentClient : IDisposable
         return await GetJsonAsync<AuthenticatedUser>("/api/auth/me");
     }
 
-    public async Task ChangeOwnPasswordAsync(string newPassword)
+    public async Task ChangeOwnPasswordAsync(string currentPassword, string newPassword)
     {
-        await PutAsync("/api/auth/password", new { newPassword });
+        await PutAsync("/api/auth/password", new { currentPassword, newPassword });
     }
 
     public async Task<List<AuthenticatedUser>> GetUsersAsync()

@@ -1,6 +1,9 @@
 using System.Security.Claims;
+using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using VmManager.Agent.Auth;
+using VmManager.Agent.Controllers.RequestModels;
 using VmManager.Agent.Services;
 
 namespace VmManager.Agent.Controllers;
@@ -13,13 +16,16 @@ public class AuthController : ControllerBase
     private readonly UserService _userService;
 
     private readonly SettingsService _settings;
+    private readonly LoginThrottle _throttle;
 
-    public AuthController(UserService userService, SettingsService settings)
+    public AuthController(UserService userService, SettingsService settings, LoginThrottle throttle)
     {
         ArgumentNullException.ThrowIfNull(userService);
         ArgumentNullException.ThrowIfNull(settings);
+        ArgumentNullException.ThrowIfNull(throttle);
         _userService = userService;
         _settings = settings;
+        _throttle = throttle;
     }
 
     [HttpGet("me")]
@@ -55,8 +61,16 @@ public class AuthController : ControllerBase
     [HttpPut("password")]
     [ProducesResponseType(204)]
     [ProducesResponseType(400)]
-    public IActionResult ChangeOwnPassword([FromBody] ChangePasswordRequest request)
+    [ProducesResponseType(403)]
+    public async Task<IActionResult> ChangeOwnPassword([FromBody] ChangeOwnPasswordRequest request)
     {
+        string? authType = User.Identity?.AuthenticationType;
+        if (authType != AuthSchemes.Cookie && authType != AuthSchemes.Basic)
+            return StatusCode(
+                StatusCodes.Status403Forbidden,
+                new { error = "The password can only be changed with interactive credentials." }
+            );
+
         string username = User.Identity?.Name ?? "";
         string? passwordError = PasswordPolicy.Validate(
             request.NewPassword,
@@ -65,7 +79,34 @@ public class AuthController : ControllerBase
         if (passwordError != null)
             return BadRequest(new { error = passwordError });
 
-        _userService.ChangePassword(username, request.NewPassword);
+        string? address = HttpContext.Connection.RemoteIpAddress?.ToString();
+        if (_throttle.IsBlocked(username, address, out TimeSpan retryAfter))
+        {
+            Response.Headers.RetryAfter = ((int)Math.Ceiling(retryAfter.TotalSeconds)).ToString();
+            return StatusCode(StatusCodes.Status429TooManyRequests);
+        }
+        if (
+            !_userService.TryChangeOwnPassword(
+                username,
+                request.CurrentPassword,
+                request.NewPassword
+            )
+        )
+        {
+            _throttle.RecordFailure(username, address);
+            return BadRequest(new { error = "The current password is incorrect." });
+        }
+
+        if (authType == AuthSchemes.Cookie)
+        {
+            UserAccount? account = _userService.GetByUsername(username);
+            if (account != null)
+                await HttpContext.SignInAsync(
+                    AuthSchemes.Cookie,
+                    UserPrincipalFactory.Create(account),
+                    new AuthenticationProperties { IsPersistent = true }
+                );
+        }
         return NoContent();
     }
 }

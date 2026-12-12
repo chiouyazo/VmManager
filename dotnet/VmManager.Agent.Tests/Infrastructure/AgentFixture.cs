@@ -4,10 +4,13 @@ using System.Net.WebSockets;
 using System.Text;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Options;
 using VmManager.Agent.Features.Guest;
 using VmManager.Agent.Services;
+using VmManager.Agent.Services.Rdp.WebTunnel;
 using VmManager.Client;
 using VmManager.Contracts.Interfaces;
 using VmManager.Contracts.Models;
@@ -49,6 +52,8 @@ public sealed class AgentFixture : IAsyncLifetime
         Path.Combine(Path.GetTempPath(), "vmm_agent_tests_" + Guid.NewGuid().ToString("N"));
 
     public TestIpResolver Ips { get; } = new TestIpResolver();
+
+    public SwitchableGuacOptions Guac => Get<SwitchableGuacOptions>();
 
     public WebApplicationFactory<Program> Factory =>
         _factory ?? throw new InvalidOperationException("Fixture not initialised.");
@@ -95,6 +100,17 @@ public sealed class AgentFixture : IAsyncLifetime
             {
                 services.RemoveAll<IVmIpResolver>();
                 services.AddSingleton<IVmIpResolver>(Ips);
+                services.AddSingleton<SwitchableGuacOptions>(provider => new SwitchableGuacOptions(
+                    provider
+                        .GetRequiredService<IConfiguration>()
+                        .GetSection(GuacOptions.SectionName)
+                        .Get<GuacOptions>()
+                    ?? new GuacOptions()
+                ));
+                services.RemoveAll<IOptionsMonitor<GuacOptions>>();
+                services.AddSingleton<IOptionsMonitor<GuacOptions>>(provider =>
+                    provider.GetRequiredService<SwitchableGuacOptions>()
+                );
                 services.RemoveAll<IGuestShell>();
                 services.AddSingleton<IGuestShell>(new LocalProcessGuestShell());
             })

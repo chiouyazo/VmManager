@@ -763,4 +763,98 @@ public sealed class LoginThrottleTests
 
         throttle.IsBlocked("bob", "1.2.3.4", out _).Should().BeFalse();
     }
+
+    [Fact]
+    public void Failures_from_many_sources_never_block_the_user_from_a_clean_source()
+    {
+        LoginThrottle throttle = Create(
+            new SecuritySettings { MaxFailedLogins = 3 },
+            TimeProvider.System
+        );
+
+        for (int i = 0; i < 60; i++)
+            throttle.RecordFailure("bob", "50.0.0." + i);
+
+        throttle.IsBlocked("bob", "60.0.0.1", out _).Should().BeFalse();
+        throttle.GetFailureDelay("bob").Should().BeGreaterThan(TimeSpan.Zero);
+        throttle.GetFailureDelay("alice").Should().Be(TimeSpan.Zero);
+    }
+
+    [Fact]
+    public void Success_clears_the_soft_user_delay()
+    {
+        LoginThrottle throttle = Create(
+            new SecuritySettings { MaxFailedLogins = 3 },
+            TimeProvider.System
+        );
+        for (int i = 0; i < 60; i++)
+            throttle.RecordFailure("bob", "50.0.0." + i);
+
+        throttle.RecordSuccess("bob", "60.0.0.1");
+
+        throttle.GetFailureDelay("bob").Should().Be(TimeSpan.Zero);
+    }
+
+    [Fact]
+    public void Soft_delay_ends_with_the_lockout()
+    {
+        Microsoft.Extensions.Time.Testing.FakeTimeProvider time =
+            new Microsoft.Extensions.Time.Testing.FakeTimeProvider();
+        LoginThrottle throttle = Create(
+            new SecuritySettings { MaxFailedLogins = 1, LoginLockoutMinutes = 1 },
+            time
+        );
+        for (int i = 0; i < 10; i++)
+            throttle.RecordFailure("bob", "50.0.0." + i);
+        throttle.GetFailureDelay("bob").Should().BeGreaterThan(TimeSpan.Zero);
+
+        time.Advance(TimeSpan.FromHours(2));
+
+        throttle.GetFailureDelay("bob").Should().Be(TimeSpan.Zero);
+    }
+
+    [Fact]
+    public void Ipv6_addresses_are_aggregated_per_slash_64()
+    {
+        LoginThrottle throttle = Create(
+            new SecuritySettings { MaxFailedLogins = 2 },
+            TimeProvider.System
+        );
+
+        for (int i = 0; i < 8; i++)
+            throttle.RecordFailure("user" + i, "2001:db8:1:2::" + (i + 1).ToString("x"));
+
+        throttle.IsBlocked("victim", "2001:db8:1:2:aaaa::9", out _).Should().BeTrue();
+        throttle.IsBlocked("victim", "2001:db8:1:3::1", out _).Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData("::ffff:1.2.3.4", "1.2.3.4")]
+    [InlineData("1.2.3.4", "1.2.3.4")]
+    [InlineData("2001:db8:1:2:3:4:5:6", "2001:db8:1:2::/64")]
+    [InlineData(null, "unknown")]
+    public void Addresses_are_normalized(string? input, string expected)
+    {
+        LoginThrottle.NormalizeAddress(input).Should().Be(expected);
+    }
+
+    [Theory]
+    [InlineData("127.0.0.1")]
+    [InlineData("::1")]
+    [InlineData(null)]
+    public void Indistinguishable_sources_do_not_share_a_hard_address_lock(string? address)
+    {
+        LoginThrottle throttle = Create(
+            new SecuritySettings { MaxFailedLogins = 2 },
+            TimeProvider.System
+        );
+
+        for (int i = 0; i < 100; i++)
+            throttle.RecordFailure("user" + i, address);
+
+        throttle.IsBlocked("victim", address, out _).Should().BeFalse();
+        throttle.RecordFailure("victim", address);
+        throttle.RecordFailure("victim", address);
+        throttle.IsBlocked("victim", address, out _).Should().BeTrue();
+    }
 }

@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using VmManager.Agent.Controllers.RequestModels;
 using VmManager.Agent.Services;
 using VmManager.Contracts.Models;
 
@@ -96,6 +97,26 @@ public class SettingsController : ControllerBase
         return NoContent();
     }
 
+    private async Task<string?> ValidateFeedTargetAsync(
+        FeedConfiguration feed,
+        CancellationToken cancellationToken
+    )
+    {
+        if (feed.Type == FeedType.Local)
+            return null;
+        if (
+            !Uri.TryCreate(feed.Url, UriKind.Absolute, out Uri? uri)
+            || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps)
+        )
+            return "The feed URL must be an absolute http or https URL.";
+
+        return await OutboundAddressPolicy.ValidateUrlAsync(
+            uri,
+            _settingsService.Load().EffectiveSecurity.AllowPrivateWebhookTargets,
+            cancellationToken
+        );
+    }
+
     [HttpPost("feeds/test")]
     [Authorize(Policy = Permission.SettingsManageFeeds)]
     [ProducesResponseType(typeof(object), 200)]
@@ -109,6 +130,9 @@ public class SettingsController : ControllerBase
         );
         if (adapter == null)
             return BadRequest(new { error = "Unsupported feed type: " + feed.Type });
+        string? targetError = await ValidateFeedTargetAsync(feed, cancellationToken);
+        if (targetError != null)
+            return BadRequest(new { error = targetError });
 
         bool success = await adapter.TestConnectivityAsync(feed, cancellationToken);
         return Ok(new { success });
@@ -127,6 +151,9 @@ public class SettingsController : ControllerBase
         );
         if (adapter == null)
             return BadRequest(new { error = "Unsupported feed type: " + feed.Type });
+        string? targetError = await ValidateFeedTargetAsync(feed, cancellationToken);
+        if (targetError != null)
+            return BadRequest(new { error = targetError });
 
         List<string> repos = await adapter.DiscoverRepositoriesAsync(feed, cancellationToken);
         return Ok(repos);

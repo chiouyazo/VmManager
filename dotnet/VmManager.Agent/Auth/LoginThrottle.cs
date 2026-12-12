@@ -1,12 +1,18 @@
 using System.Collections.Concurrent;
+using System.Net;
+using System.Net.Sockets;
 
 namespace VmManager.Agent.Auth;
 
-/// <summary>Limits password guessing per user and address, with lockouts that grow on repeated abuse.</summary>
+/// <summary>
+/// Limits password guessing per source address and per user and source pair with lockouts that grow on repeated abuse.
+/// Failures against a user from many sources only slow down further failed attempts and never block a correct login.
+/// </summary>
 public sealed class LoginThrottle
 {
     private const int AddressFactor = 4;
     private const int UserFactor = 10;
+    private const string UnknownAddress = "unknown";
     private static readonly TimeSpan MaxLockout = TimeSpan.FromHours(1);
     private static readonly TimeSpan FailureWindow = TimeSpan.FromMinutes(15);
 
@@ -34,6 +40,32 @@ public sealed class LoginThrottle
         public DateTime LockedUntil;
     }
 
+    public static string NormalizeAddress(string? address)
+    {
+        if (string.IsNullOrWhiteSpace(address) || !IPAddress.TryParse(address, out IPAddress? ip))
+            return string.IsNullOrWhiteSpace(address) ? UnknownAddress : address.Trim();
+
+        if (ip.IsIPv4MappedToIPv6)
+            ip = ip.MapToIPv4();
+        if (ip.AddressFamily != AddressFamily.InterNetworkV6)
+            return ip.ToString();
+
+        byte[] bytes = ip.GetAddressBytes();
+        Array.Clear(bytes, 8, 8);
+        return new IPAddress(bytes) + "/64";
+    }
+
+    private static bool IsDistinguishableSource(string? address)
+    {
+        if (string.IsNullOrWhiteSpace(address))
+            return false;
+        if (!IPAddress.TryParse(address, out IPAddress? ip))
+            return true;
+        if (ip.IsIPv4MappedToIPv6)
+            ip = ip.MapToIPv4();
+        return !IPAddress.IsLoopback(ip);
+    }
+
     public bool IsBlocked(string username, string? address, out TimeSpan retryAfter)
     {
         retryAfter = TimeSpan.Zero;
@@ -41,7 +73,7 @@ public sealed class LoginThrottle
             return false;
 
         DateTime now = _time.GetUtcNow().UtcDateTime;
-        foreach (string key in Keys(username, address))
+        foreach ((string key, int _) in Thresholds(username, address, 1, includeUser: false))
         {
             if (!_entries.TryGetValue(key, out Entry? entry))
                 continue;
@@ -54,6 +86,22 @@ public sealed class LoginThrottle
         return retryAfter > TimeSpan.Zero;
     }
 
+    public TimeSpan GetFailureDelay(string username)
+    {
+        if (_settings.Load().EffectiveSecurity.MaxFailedLogins <= 0)
+            return TimeSpan.Zero;
+        if (!_entries.TryGetValue(UserKey(username), out Entry? entry))
+            return TimeSpan.Zero;
+
+        DateTime now = _time.GetUtcNow().UtcDateTime;
+        lock (entry.Gate)
+        {
+            return entry.LockedUntil > now
+                ? TimeSpan.FromSeconds(Math.Min(5, 1 + entry.Lockouts))
+                : TimeSpan.Zero;
+        }
+    }
+
     public void RecordFailure(string username, string? address)
     {
         SecuritySettings security = _settings.Load().EffectiveSecurity;
@@ -63,7 +111,7 @@ public sealed class LoginThrottle
 
         DateTime now = _time.GetUtcNow().UtcDateTime;
         TimeSpan baseLockout = TimeSpan.FromMinutes(Math.Max(1, security.LoginLockoutMinutes));
-        foreach ((string key, int threshold) in Thresholds(username, address, limit))
+        foreach ((string key, int threshold) in Thresholds(username, address, limit, true))
         {
             Entry entry = _entries.GetOrAdd(key, _ => new Entry());
             lock (entry.Gate)
@@ -95,35 +143,36 @@ public sealed class LoginThrottle
 
     public void RecordSuccess(string username, string? address)
     {
-        if (_entries.TryGetValue(PairKey(username, address), out Entry? entry))
+        foreach (string key in new[] { PairKey(username, address), UserKey(username) })
         {
+            if (!_entries.TryGetValue(key, out Entry? entry))
+                continue;
             lock (entry.Gate)
             {
                 entry.Failures = 0;
                 entry.Lockouts = 0;
+                entry.LockedUntil = DateTime.MinValue;
             }
         }
     }
 
     private static string PairKey(string username, string? address) =>
-        "p:" + username + "|" + (address ?? "unknown");
+        "p:" + username + "|" + NormalizeAddress(address);
 
-    private static IEnumerable<string> Keys(string username, string? address)
-    {
-        yield return PairKey(username, address);
-        yield return "a:" + (address ?? "unknown");
-        yield return "u:" + username;
-    }
+    private static string UserKey(string username) => "u:" + username;
 
     private static IEnumerable<(string Key, int Threshold)> Thresholds(
         string username,
         string? address,
-        int limit
+        int limit,
+        bool includeUser
     )
     {
         yield return (PairKey(username, address), limit);
-        yield return ("a:" + (address ?? "unknown"), limit * AddressFactor);
-        yield return ("u:" + username, limit * UserFactor);
+        if (IsDistinguishableSource(address))
+            yield return ("a:" + NormalizeAddress(address), limit * AddressFactor);
+        if (includeUser)
+            yield return (UserKey(username), limit * UserFactor);
     }
 
     private void Prune(DateTime now)

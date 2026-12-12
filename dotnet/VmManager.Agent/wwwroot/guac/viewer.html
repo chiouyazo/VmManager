@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>RDP Viewer</title>
+  <style>
+    html, body { margin: 0; height: 100%; background: #111; color: #ddd; font: 14px system-ui, sans-serif; overflow: hidden; }
+    #bar { position: fixed; top: 0; left: 0; right: 0; min-height: 32px; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 2px 8px; background: #1e1e1e; border-bottom: 1px solid #333; box-sizing: border-box; z-index: 5; }
+    button, select { background: #2d2d2d; color: #ddd; border: 1px solid #444; border-radius: 4px; padding: 2px 10px; cursor: pointer; font: inherit; }
+    button:hover { background: #3a3a3a; }
+    button.on { background: #3b5b9c; }
+    #status { margin-left: auto; }
+    #status.error { color: #ff6b6b; }
+    #status.ok { color: #7bd88f; }
+    #keys { position: fixed; left: 0; right: 0; bottom: 0; display: none; flex-wrap: wrap; gap: 4px; padding: 6px; background: #1e1e1e; border-top: 1px solid #333; z-index: 5; }
+    #keys.open { display: flex; }
+    #display { position: fixed; top: 34px; left: 0; right: 0; bottom: 0; background: #000; overflow: hidden; }
+    #display.drop { outline: 3px dashed #3b5b9c; outline-offset: -6px; }
+    .overlay { position: fixed; inset: 0; background: rgba(0, 0, 0, .6); display: none; align-items: center; justify-content: center; z-index: 10; }
+    .overlay.open { display: flex; }
+    .panel { background: #1e1e1e; border: 1px solid #444; border-radius: 6px; padding: 16px; min-width: 320px; max-width: 90vw; max-height: 80vh; overflow: auto; display: flex; flex-direction: column; gap: 10px; }
+    .panel input { padding: 6px; border-radius: 4px; border: 1px solid #444; background: #2d2d2d; color: #ddd; font: inherit; }
+    .panel .row { display: flex; gap: 8px; align-items: center; }
+    #files-list { list-style: none; margin: 0; padding: 0; min-width: 420px; }
+    #files-list li { padding: 4px 6px; cursor: pointer; border-radius: 3px; display: flex; justify-content: space-between; }
+    #files-list li:hover { background: #2d2d2d; }
+    #files-path { font-family: monospace; }
+  </style>
+</head>
+<body>
+  <div id="bar">
+    <strong id="title">RDP</strong>
+    <button id="cad" type="button">Ctrl+Alt+Del</button>
+    <button id="paste" type="button">Send clipboard</button>
+    <button id="files" type="button" hidden>Files</button>
+    <button id="keys-toggle" type="button">Keys</button>
+    <button id="share-view" type="button">Share (view only)</button>
+    <button id="share-control" type="button">Share (control)</button>
+    <button id="fullscreen" type="button">Fullscreen</button>
+    <button id="reload" type="button" hidden>Reconnect</button>
+    <span id="status">Connecting ...</span>
+  </div>
+  <div id="display"></div>
+  <div id="keys"></div>
+
+  <div id="files-overlay" class="overlay">
+    <div class="panel">
+      <div class="row"><strong>Files</strong><span id="files-path">/</span><button id="files-close" type="button" style="margin-left:auto">Close</button></div>
+      <div class="row">
+        <button id="files-up" type="button">Up</button>
+        <button id="files-upload" type="button">Upload</button>
+        <input id="files-input" type="file" multiple hidden>
+        <span id="files-status"></span>
+      </div>
+      <ul id="files-list"></ul>
+    </div>
+  </div>
+
+  <div id="required-overlay" class="overlay">
+    <form id="required-form" class="panel">
+      <strong>VM sign-in</strong>
+      <div id="required-fields" style="display:flex;flex-direction:column;gap:8px"></div>
+      <div class="row"><button type="submit">Sign in</button></div>
+    </form>
+  </div>
+
+  <script type="module" src="/guac/viewer.js"></script>
+</body>
+</html>

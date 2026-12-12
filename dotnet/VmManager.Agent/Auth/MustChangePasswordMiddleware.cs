@@ -2,6 +2,37 @@ namespace VmManager.Agent.Auth;
 
 public class MustChangePasswordMiddleware
 {
+    private const string ChangePasswordPath = "/change-password";
+
+    private static readonly string[] UiPrefixes =
+    [
+        "/change-password",
+        "/login",
+        "/auth/",
+        "/_blazor",
+        "/_framework/",
+        "/_content/",
+    ];
+
+    private static readonly HashSet<string> AssetExtensions = new HashSet<string>(
+        StringComparer.OrdinalIgnoreCase
+    )
+    {
+        ".css",
+        ".js",
+        ".mjs",
+        ".map",
+        ".png",
+        ".jpg",
+        ".jpeg",
+        ".gif",
+        ".svg",
+        ".ico",
+        ".woff",
+        ".woff2",
+        ".ttf",
+    };
+
     private readonly RequestDelegate _next;
 
     public MustChangePasswordMiddleware(RequestDelegate next)
@@ -20,17 +51,29 @@ public class MustChangePasswordMiddleware
             if (mustChange)
             {
                 string path = context.Request.Path.Value ?? "";
-                bool isUiRequest =
-                    context.User.Identity.AuthenticationType == AuthSchemes.Cookie
-                    && !path.StartsWith("/api", StringComparison.OrdinalIgnoreCase);
+                bool isApi = path.StartsWith("/api", StringComparison.OrdinalIgnoreCase);
+                bool isCookieUser = context.User.Identity.AuthenticationType == AuthSchemes.Cookie;
                 bool isAllowed =
-                    isUiRequest
-                    || path.StartsWith("/api/auth/", StringComparison.OrdinalIgnoreCase)
+                    path.StartsWith("/api/auth/", StringComparison.OrdinalIgnoreCase)
                     || path.Equals("/api/auth", StringComparison.OrdinalIgnoreCase)
-                    || path.Equals("/health", StringComparison.OrdinalIgnoreCase);
+                    || path.Equals("/health", StringComparison.OrdinalIgnoreCase)
+                    || (isCookieUser && !isApi && IsUiPath(path));
 
                 if (!isAllowed)
                 {
+                    if (
+                        isCookieUser
+                        && !isApi
+                        && (
+                            HttpMethods.IsGet(context.Request.Method)
+                            || HttpMethods.IsHead(context.Request.Method)
+                        )
+                    )
+                    {
+                        context.Response.Redirect(ChangePasswordPath);
+                        return;
+                    }
+
                     context.Response.StatusCode = 403;
                     context.Response.ContentType = "application/json";
                     await context.Response.WriteAsync(
@@ -43,4 +86,8 @@ public class MustChangePasswordMiddleware
 
         await _next(context);
     }
+
+    private static bool IsUiPath(string path) =>
+        UiPrefixes.Any(prefix => path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+        || AssetExtensions.Contains(Path.GetExtension(path));
 }

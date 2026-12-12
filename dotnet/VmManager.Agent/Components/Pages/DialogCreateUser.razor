@@ -1,6 +1,8 @@
 @using System.Security.Cryptography
+@using VmManager.Agent.Auth
 @using VmManager.Agent.Services
 @inject UserService UserService
+@inject BasicAuthStateProvider AuthState
 @inject EmailService EmailService
 @inject SettingsService SettingsService
 @inject NavigationManager NavigationManager
@@ -17,7 +19,7 @@
         <MudTextField @bind-Value="_password" Label="Password" InputType="InputType.Password"
                       Immediate="true" Class="mb-2" Disabled="_sendInvite"
                       HelperText="@(_sendInvite ? "Password will be auto-generated" : "")" />
-        <MudCheckBox @bind-Value="_isAdmin" Label="Administrator" Class="mb-2" />
+        <MudCheckBox @bind-Value="_isAdmin" Label="Administrator" Class="mb-2" Disabled="!_actorIsAdmin" />
         <MudNumericField @bind-Value="_maxVms" Label="Max VMs (0 = unlimited)" Min="0" Class="mb-4" />
 
         <MudText Typo="Typo.subtitle2" Class="mb-2">VM Permissions</MudText>
@@ -26,6 +28,7 @@
             {
                 <MudCheckBox T="bool" Value="_permissions.Contains(perm)"
                              ValueChanged="v => TogglePermission(perm, v)"
+                             Disabled="!CanGrant(perm)"
                              Label="@FormatPermission(perm)" />
             }
         </MudStack>
@@ -36,6 +39,7 @@
             {
                 <MudCheckBox T="bool" Value="_permissions.Contains(perm)"
                              ValueChanged="v => TogglePermission(perm, v)"
+                             Disabled="!CanGrant(perm)"
                              Label="@FormatPermission(perm)" />
             }
         </MudStack>
@@ -46,6 +50,7 @@
             {
                 <MudCheckBox T="bool" Value="_permissions.Contains(perm)"
                              ValueChanged="v => TogglePermission(perm, v)"
+                             Disabled="!CanGrant(perm)"
                              Label="@FormatPermission(perm)" />
             }
         </MudStack>
@@ -66,7 +71,9 @@
     private int _maxVms;
     private bool _sendInvite = true;
     private string _error = "";
-    private HashSet<string> _permissions = new HashSet<string>(Permission.DefaultUser);
+    private HashSet<string> _permissions = new HashSet<string>();
+    private bool _actorIsAdmin;
+    private UserAccount _actor = new UserAccount();
 
     private static readonly string[] _vmPermissions =
     {
@@ -92,6 +99,18 @@
 
     [CascadingParameter]
     private IMudDialogInstance MudDialog { get; set; }
+
+    protected override void OnInitialized()
+    {
+        _actor = UserActors.FromPrincipal(UserService, AuthState.CurrentPrincipal);
+        _actorIsAdmin = _actor.IsAdmin;
+        _permissions = new HashSet<string>(Permission.DefaultUser.Where(CanGrant));
+    }
+
+    private bool CanGrant(string permission)
+    {
+        return _actorIsAdmin || _actor.Permissions.Contains(permission);
+    }
 
     private void Cancel() => MudDialog.Cancel();
 
@@ -122,23 +141,27 @@
             password = Convert.ToBase64String(RandomNumberGenerator.GetBytes(24))
                 .Replace("+", "").Replace("/", "")[..16];
         }
-        else if (string.IsNullOrWhiteSpace(password) || password.Length < 6)
+        else
         {
-            _error = "Password must be at least 6 characters.";
-            return;
+            string? policyError = PasswordPolicy.Validate(password, SettingsService.Load().EffectiveSecurity);
+            if (policyError != null)
+            {
+                _error = policyError + ".";
+                return;
+            }
         }
 
         try
         {
-            UserAccount account = UserService.CreateUser(_email.Trim(), password, _permissions, _isAdmin);
+            UserAccount account = UserService.CreateUser(_email.Trim(), password, _permissions, _isAdmin, _actor);
             if (!string.IsNullOrWhiteSpace(_displayUsername))
-                UserService.UpdateDisplayUsername(account.Username, _displayUsername.Trim());
+                UserService.UpdateDisplayUsername(account.Username, _displayUsername.Trim(), _actor);
             if (_maxVms > 0)
                 UserService.UpdateMaxVms(account.Username, _maxVms);
 
             if (_sendInvite)
             {
-                UserService.SetMustChangePassword(account.Username, true);
+                UserService.SetMustChangePassword(account.Username, true, _actor);
                 try
                 {
                     string loginUrl = PublicUrl.Resolve(SettingsService.Load(), NavigationManager.BaseUri) + "/login";

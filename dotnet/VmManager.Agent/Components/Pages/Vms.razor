@@ -2,7 +2,10 @@
 @page "/"
 @using System.Security.Claims
 @using Microsoft.JSInterop
+@using Microsoft.Extensions.Options
 @using VmManager.Agent.Services
+@using VmManager.Agent.Services.Rdp.WebTunnel
+@using VmManager.Agent.Auth
 @using VmManager.Backends.Proxmox
 @attribute [Authorize]
 @inject IVmBackend VmBackend
@@ -22,6 +25,8 @@
 @inject IBackgroundTaskManager TaskManager
 @inject IServiceProvider ServiceProvider
 @inject VmQueryService VmQuery
+@inject IOptionsMonitor<GuacOptions> GuacOptionsMonitor
+@inject HostHandoffStore HandoffStore
 
 <MudStack Row="true" AlignItems="AlignItems.Stretch" Class="mb-4">
     <MudText Typo="Typo.h5" Class="py-2">My VMs</MudText>
@@ -83,11 +88,15 @@ else
                         @if (CanDo(vm, Permission.RdpConnect) && vm.State == "Running")
                         {
                             <MudButton Variant="Variant.Filled" StartIcon="@Icons.Material.Outlined.PlayArrow"
-                                       Size="Size.Small" Color="Color.Info" OnClick="() => Connect(vm)">
+                                       Size="Size.Small" Color="Color.Info" OnClick="() => OnConnect(vm)">
                                 Connect
                             </MudButton>
                         }
                         <MudMenu Icon="@Icons.Material.Filled.MoreVert" Size="Size.Small" Color="Color.Default" Class="ml-1">
+                            @if (WebConnectAvailable && CanDo(vm, Permission.RdpConnect) && vm.State == "Running")
+                            {
+                                <MudMenuItem Icon="@Icons.Material.Filled.Computer" OnClick="() => Connect(vm)">RDP client</MudMenuItem>
+                            }
                             @if (vm.State != "Running" && CanDo(vm, Permission.VmStart))
                             {
                                 <MudMenuItem Icon="@Icons.Material.Filled.PlayArrow" OnClick="() => Start(vm)">Start</MudMenuItem>
@@ -241,6 +250,10 @@ else
     private List<VmInstance> _vms = new List<VmInstance>();
     private ClaimsPrincipal _user = new ClaimsPrincipal();
     private string _domainSuffix = "";
+
+    private bool WebConnectAvailable =>
+        GuacOptionsMonitor.CurrentValue.Mode != GuacdMode.Disabled
+        && !string.IsNullOrEmpty(_domainSuffix);
     private string _searchQuery = "";
     private string _labelFilter = "";
     private string _stateFilter = "All";
@@ -360,6 +373,19 @@ else
             _snapshots = new List<VmSnapshot>();
         }
         _snapshotsLoading = false;
+    }
+
+    private Task OnConnect(VmInstance vm) => WebConnectAvailable ? ConnectWeb(vm) : Connect(vm);
+
+    private async Task ConnectWeb(VmInstance vm)
+    {
+        Uri baseUri = new Uri(NavigationManager.BaseUri);
+        UriBuilder builder = new UriBuilder(baseUri.Scheme, vm.Name + "." + _domainSuffix.TrimStart('.'), baseUri.Port);
+        string token = HandoffStore.Create(_user.Identity?.Name ?? "", builder.Host);
+        builder.Path = "/auth/handoff";
+        builder.Query = "token=" + token;
+        string url = builder.Uri.AbsoluteUri;
+        await JS.InvokeVoidAsync("open", url, "_blank");
     }
 
     private async Task Connect(VmInstance vm)

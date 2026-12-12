@@ -22,6 +22,7 @@ public sealed class ClientCredSspHandler
     )> PerformTlsHandshakeAsync(
         Stream clientStream,
         CertificateFactory certificateFactory,
+        Func<string, bool> isKnownHost,
         CancellationToken cancellationToken
     )
     {
@@ -36,12 +37,16 @@ public sealed class ClientCredSspHandler
             ServerCertificateSelectionCallback = (_, hostName) =>
             {
                 sniHostname = hostName;
-                chosen = certificateFactory.GetCertificateForHost(hostName);
+                chosen = certificateFactory.GetCertificateForHost(hostName, isKnownHost);
                 return chosen;
             },
         };
 
-        await sslStream.AuthenticateAsServerAsync(options, cancellationToken);
+        using CancellationTokenSource tlsCts = RdpTimeouts.CreateLinked(
+            cancellationToken,
+            RdpTimeouts.Tls
+        );
+        await sslStream.AuthenticateAsServerAsync(options, tlsCts.Token);
         chosen ??= certificateFactory.GetCertificate();
         _logger.LogDebug(
             "Client TLS handshake complete: {Protocol}, SNI={Sni}, certSubject={Subject}",
@@ -56,9 +61,15 @@ public sealed class ClientCredSspHandler
     public async Task<ClientAuthResult> PerformNtlmExchangeAsync(
         SslStream clientSsl,
         X509Certificate2 certificate,
-        CancellationToken cancellationToken
+        CancellationToken connectionToken
     )
     {
+        using CancellationTokenSource ntlmCts = RdpTimeouts.CreateLinked(
+            connectionToken,
+            RdpTimeouts.Ntlm
+        );
+        CancellationToken cancellationToken = ntlmCts.Token;
+
         // Read NTLM NEGOTIATE (Type 1) wrapped in CredSSP TSRequest.
         // When mstsc replays a SAVED credential ("Remember me") it does not send bare
         // NTLM - it wraps NTLM inside an SPNEGO NegTokenInit (offering Kerberos + NTLM).
@@ -120,18 +131,14 @@ public sealed class ClientCredSspHandler
         // Read the AUTHENTICATE leg carrying the NTLM Type 3.
         _logger.LogDebug("Waiting for client NTLM Type 3 (AUTHENTICATE)...");
         byte[] credSspAuth = await X224Handler.ReadAvailableAsync(clientSsl, cancellationToken);
-        _logger.LogDebug(
-            "Received CredSSP AUTHENTICATE: {Length} bytes, hex={Hex}",
-            credSspAuth.Length,
-            Convert.ToHexString(credSspAuth, 0, Math.Min(64, credSspAuth.Length))
-        );
+        _logger.LogDebug("Received CredSSP AUTHENTICATE: {Length} bytes", credSspAuth.Length);
 
         int authOffset = NtlmType3Parser.FindNtlmssp(credSspAuth);
         if (authOffset < 0)
         {
             _logger.LogWarning(
-                "No NTLMSSP signature in AUTHENTICATE: {Hex}",
-                Convert.ToHexString(credSspAuth, 0, Math.Min(128, credSspAuth.Length))
+                "No NTLMSSP signature in AUTHENTICATE ({Length} bytes)",
+                credSspAuth.Length
             );
             throw new InvalidOperationException("No NTLMSSP signature in CredSSP AUTHENTICATE");
         }
@@ -216,10 +223,9 @@ public sealed class ClientCredSspHandler
     public bool DeriveSessionKey(ClientAuthResult authResult, byte[] ntHash)
     {
         _logger.LogDebug(
-            "DeriveSessionKey: username={Username}, domain={Domain}, ntHash={NtHash}",
+            "DeriveSessionKey: username={Username}, domain={Domain}",
             authResult.Username,
-            authResult.Domain,
-            Convert.ToHexString(ntHash)
+            authResult.Domain
         );
 
         byte[] ntv2Hash = NtlmCrypto.ComputeNtv2Hash(
@@ -292,8 +298,7 @@ public sealed class ClientCredSspHandler
         if (!match)
         {
             _logger.LogWarning(
-                "pubKeyAuth mismatch. Decrypted={Decrypted}, ExpectedLen={ExpectedLen}",
-                Convert.ToHexString(decrypted, 0, Math.Min(10, decrypted.Length)),
+                "pubKeyAuth mismatch. ExpectedLen={ExpectedLen}",
                 authResult.CredSspVersion >= 5 ? 32 : subjectPublicKey.Length
             );
         }
@@ -345,6 +350,10 @@ public sealed class ClientCredSspHandler
         CancellationToken cancellationToken
     )
     {
-        await X224Handler.ReadAvailableAsync(clientSsl, cancellationToken);
+        using CancellationTokenSource credentialsCts = RdpTimeouts.CreateLinked(
+            cancellationToken,
+            RdpTimeouts.Ntlm
+        );
+        await X224Handler.ReadAvailableAsync(clientSsl, credentialsCts.Token);
     }
 }

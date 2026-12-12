@@ -14,6 +14,7 @@ public static class UserPrincipalFactory
         {
             new Claim(ClaimTypes.Name, account.Username),
             new Claim(ClaimTypes.Email, account.Email),
+            new Claim(AuthSchemes.PasswordStampClaim, account.PasswordStamp),
         };
 
         if (account.MustChangePassword)
