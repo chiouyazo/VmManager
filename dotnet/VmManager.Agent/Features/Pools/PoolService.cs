@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Security.Claims;
 using System.Text;
 using System.Text.RegularExpressions;
+using VmManager.Agent.Services.ImageVms;
 using VmManager.Backends.Shared;
 using VmManager.Catalog.Shared;
 
@@ -47,6 +48,7 @@ public sealed partial class PoolService
     private readonly AuthorizationService _authorization;
     private readonly IConfiguration _configuration;
     private readonly TimeProvider _time;
+    private readonly ImageVmFactory _imageVms;
     private readonly ILogger<PoolService> _logger;
 
     private readonly ConcurrentDictionary<string, PoolCounters> _counters =
@@ -77,9 +79,12 @@ public sealed partial class PoolService
         AuthorizationService authorization,
         IConfiguration configuration,
         TimeProvider time,
+        ImageVmFactory imageVms,
         ILogger<PoolService> logger
     )
     {
+        ArgumentNullException.ThrowIfNull(imageVms);
+        _imageVms = imageVms;
         _store = store;
         _templates = templates;
         _provisioner = provisioner;
@@ -737,13 +742,10 @@ public sealed partial class PoolService
         await ImageImportGate.WaitAsync(cancellationToken);
         try
         {
-            await _backend.ImportVmAsync(
-                folder,
-                settings.LocalVmPath,
-                pool.MemoryMb,
-                pool.CpuCount,
-                vmName,
-                cancellationToken: cancellationToken
+            await _imageVms.CreateVmAsync(
+                new ImageVmRequest(folder, vmName, pool.MemoryMb, pool.CpuCount),
+                onStatus: null,
+                cancellationToken
             );
         }
         finally

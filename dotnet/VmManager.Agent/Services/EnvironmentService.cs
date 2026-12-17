@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using VmManager.Agent.Services.ImageVms;
 using VmManager.Backends.Shared;
 using VmManager.Catalog.Shared;
 using VmManager.Contracts.Models;
@@ -41,6 +42,7 @@ public class EnvironmentService
     private readonly VmMetadataService _vmMetadata;
     private readonly AuthorizationService _authorization;
     private readonly ILogger<EnvironmentService> _logger;
+    private readonly ImageVmFactory _imageVms;
 
     public EnvironmentService(
         IVmBackend backend,
@@ -62,9 +64,12 @@ public class EnvironmentService
         TemplateService templates,
         VmMetadataService vmMetadata,
         AuthorizationService authorization,
+        ImageVmFactory imageVms,
         ILogger<EnvironmentService> logger
     )
     {
+        ArgumentNullException.ThrowIfNull(imageVms);
+        _imageVms = imageVms;
         _backend = backend;
         _ipResolver = ipResolver;
         _tasks = tasks;
@@ -741,19 +746,23 @@ public class EnvironmentService
             }
             else
             {
-                ctx.ReportProgress(0.05, "Importing VM...");
+                ctx.ReportProgress(0.05, "Creating VM from image...");
                 await ImportGate.WaitAsync(ctx.Token);
                 try
                 {
-                    await _backend.ImportVmAsync(
-                        extractedFolder,
-                        settings.LocalVmPath,
-                        request.MemoryMb,
-                        request.CpuCount,
-                        vmName,
-                        skipDefaultNetwork: false,
-                        onStatus: s => ctx.ReportProgress(-1, s),
-                        cancellationToken: ctx.Token
+                    await _imageVms.CreateVmAsync(
+                        new ImageVmRequest(
+                            extractedFolder,
+                            vmName,
+                            request.MemoryMb,
+                            request.CpuCount
+                        )
+                        {
+                            FullClone = request.FullClone,
+                            Networks = request.Networks,
+                        },
+                        s => ctx.ReportProgress(-1, s),
+                        ctx.Token
                     );
                 }
                 finally

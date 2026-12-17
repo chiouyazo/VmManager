@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using VmManager.Agent.Controllers.RequestModels;
 using VmManager.Agent.Services;
+using VmManager.Agent.Services.ImageVms;
 using VmManager.Backends.Shared;
 using VmManager.Contracts.Models;
 
@@ -27,6 +28,7 @@ public class CatalogController : ControllerBase
     private readonly QuotaService _quotaService;
     private readonly EmailService _emailService;
     private readonly UserService _userService;
+    private readonly ImageVmFactory _imageVms;
     private readonly ILogger<CatalogController> _logger;
 
     public CatalogController(
@@ -44,6 +46,7 @@ public class CatalogController : ControllerBase
         QuotaService quotaService,
         EmailService emailService,
         UserService userService,
+        ImageVmFactory imageVms,
         ILogger<CatalogController> logger
     )
     {
@@ -61,6 +64,7 @@ public class CatalogController : ControllerBase
         ArgumentNullException.ThrowIfNull(quotaService);
         ArgumentNullException.ThrowIfNull(emailService);
         ArgumentNullException.ThrowIfNull(userService);
+        ArgumentNullException.ThrowIfNull(imageVms);
         ArgumentNullException.ThrowIfNull(logger);
         _catalogAggregator = catalogAggregator;
         _importService = importService;
@@ -76,6 +80,7 @@ public class CatalogController : ControllerBase
         _quotaService = quotaService;
         _emailService = emailService;
         _userService = userService;
+        _imageVms = imageVms;
         _logger = logger;
     }
 
@@ -470,16 +475,20 @@ public class CatalogController : ControllerBase
 
                 try
                 {
-                    ctx.ReportProgress(-1, "Importing VM...");
-                    await _backend.ImportVmAsync(
-                        request.ExtractedFolder,
-                        settings.LocalVmPath,
-                        request.MemoryMb,
-                        request.CpuCount,
-                        request.Name,
-                        skipDefaultNetwork: networkMappings != null && networkMappings.Count > 0,
-                        onStatus: status => ctx.ReportProgress(-1, status),
-                        cancellationToken: ctx.Token
+                    ctx.ReportProgress(-1, "Creating VM from image...");
+                    await _imageVms.CreateVmAsync(
+                        new ImageVmRequest(
+                            request.ExtractedFolder,
+                            request.Name,
+                            request.MemoryMb,
+                            request.CpuCount
+                        )
+                        {
+                            SkipDefaultNetwork =
+                                networkMappings != null && networkMappings.Count > 0,
+                        },
+                        status => ctx.ReportProgress(-1, status),
+                        ctx.Token
                     );
                 }
                 catch (OrphanedVmException ex)

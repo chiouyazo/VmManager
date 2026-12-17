@@ -1,6 +1,7 @@
 @page "/images"
 @using System.Security.Claims
 @using VmManager.Agent.Services
+@using VmManager.Agent.Services.ImageVms
 @using VmManager.Backends.Proxmox
 @attribute [Authorize]
 @inject CatalogAggregator CatalogAggregator
@@ -18,6 +19,7 @@
 @inject QuotaService QuotaService
 @inject EmailService EmailService
 @inject IServiceProvider ServiceProvider
+@inject ImageVmFactory ImageVms
 
 <MudStack Row="true" AlignItems="AlignItems.Center" Class="mb-4">
     <MudText Typo="Typo.h5">Images</MudText>
@@ -476,10 +478,9 @@ else
                 Repository = version.FeedRepository,
             };
 
-            string imageStorageId = Path.GetFileName(extractedPath);
             TaskManager.StartTask("Creating VM: " + vmName, username, async ctx =>
             {
-                await ImportOrCloneVmAsync(ctx, vmName, extractedPath, imageStorageId, settings);
+                await ImportOrCloneVmAsync(ctx, vmName, extractedPath, settings);
 
                 TrackingService.TrackVm(vmName, origin);
                 OwnershipService.SetOwner(vmName, username);
@@ -539,10 +540,9 @@ else
                 };
             }
 
-            string imageStorageId = Path.GetFileName(local.Path);
             TaskManager.StartTask("Creating VM: " + vmName, username, async ctx =>
             {
-                await ImportOrCloneVmAsync(ctx, vmName, local.Path, imageStorageId, settings);
+                await ImportOrCloneVmAsync(ctx, vmName, local.Path, settings);
 
                 TrackingService.TrackVm(vmName, origin);
                 OwnershipService.SetOwner(vmName, username);
@@ -575,14 +575,7 @@ else
         }
     }
 
-    private bool HasTemplate(string localPath)
-    {
-        ProxmoxTemplateRegistry? registry = ServiceProvider.GetService<ProxmoxTemplateRegistry>();
-        if (registry == null)
-            return false;
-        string imageStorageId = Path.GetFileName(localPath);
-        return registry.GetTemplateVmId(imageStorageId).HasValue;
-    }
+    private bool HasTemplate(string localPath) => ImageVms.HasInstantTemplate(localPath);
 
     private void LoadTemplates()
     {
@@ -672,57 +665,20 @@ else
         BackgroundTaskContext ctx,
         string vmName,
         string extractedPath,
-        string imageStorageId,
         AppSettings settings)
     {
-        ProxmoxTemplateRegistry? registry = ServiceProvider.GetService<ProxmoxTemplateRegistry>();
-        bool useDiskPassthrough = VmBackend is ProxmoxService
-            && settings.Proxmox?.ImportMethod == "DiskPassthrough";
-
-        if (useDiskPassthrough && registry != null)
+        try
         {
-            ProxmoxService proxmox = (ProxmoxService)VmBackend;
-            int? templateVmId = registry.GetTemplateVmId(imageStorageId);
-
-            if (!templateVmId.HasValue)
-            {
-                ctx.ReportProgress(-1, "Creating template (first time, this takes a while)...");
-                string? diskPath = Directory.GetFiles(extractedPath, "*.qcow2", SearchOption.AllDirectories)
-                    .FirstOrDefault();
-                if (diskPath == null)
-                    throw new FileNotFoundException("No .qcow2 file found in: " + extractedPath);
-
-                int newTemplateId = await proxmox.Import.CreateTemplateAsync(
-                    diskPath,
-                    onStatus: status => ctx.ReportProgress(-1, status),
-                    cancellationToken: ctx.Token);
-                registry.Register(imageStorageId, newTemplateId, 0);
-                templateVmId = newTemplateId;
-            }
-
-            ctx.ReportProgress(-1, "Cloning from template...");
-            await proxmox.Import.CreateVmFromTemplateAsync(
-                templateVmId.Value, vmName,
-                settings.DefaultMemoryMb, settings.DefaultCpuCount,
-                onStatus: status => ctx.ReportProgress(-1, status),
-                cancellationToken: ctx.Token);
+            ctx.ReportProgress(0.0, "Creating VM from image...");
+            await ImageVms.CreateVmAsync(
+                new ImageVmRequest(extractedPath, vmName, settings.DefaultMemoryMb, settings.DefaultCpuCount),
+                status => ctx.ReportProgress(-1, status),
+                ctx.Token);
         }
-        else
+        catch (OrphanedVmException ex)
         {
-            try
-            {
-                ctx.ReportProgress(0.0, "Importing disk image...");
-                await VmBackend.ImportVmAsync(
-                    extractedPath, settings.LocalVmPath,
-                    settings.DefaultMemoryMb, settings.DefaultCpuCount, vmName,
-                    onStatus: status => ctx.ReportProgress(-1, status),
-                    cancellationToken: ctx.Token);
-            }
-            catch (OrphanedVmException ex)
-            {
-                NotifyOrphanedVm(ex);
-                throw;
-            }
+            NotifyOrphanedVm(ex);
+            throw;
         }
     }
 
@@ -759,25 +715,7 @@ else
         {
             try
             {
-                string imageStorageId = Path.GetFileName(local.Path);
-                ProxmoxTemplateRegistry? registry = ServiceProvider.GetService<ProxmoxTemplateRegistry>();
-                if (registry != null)
-                {
-                    int? templateVmId = registry.GetTemplateVmId(imageStorageId);
-                    if (templateVmId.HasValue)
-                    {
-                        ProxmoxApiClient? api = ServiceProvider.GetService<ProxmoxApiClient>();
-                        if (api != null)
-                        {
-                            try
-                            {
-                                await api.DeleteAsync(api.VmPath(templateVmId.Value) + "?purge=1");
-                            }
-                            catch { }
-                        }
-                    }
-                    registry.Remove(imageStorageId);
-                }
+                await ImageVms.RemoveInstantTemplateAsync(local.Path);
 
                 if (Directory.Exists(local.Path))
                     Directory.Delete(local.Path, true);

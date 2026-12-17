@@ -1,5 +1,6 @@
 using VmManager.Agent.Services;
 using VmManager.Agent.Services.Helper;
+using VmManager.Agent.Services.ImageVms;
 using VmManager.Agent.Services.Monitoring;
 using VmManager.Agent.Services.Monitoring.Checks;
 using VmManager.Agent.Services.Rdp;
@@ -63,6 +64,7 @@ public static class AgentServiceCollectionExtensions
             services.AddSingleton<ProxmoxIpResolver>();
             services.AddSingleton<IVmIpResolver>(sp => sp.GetRequiredService<ProxmoxIpResolver>());
             services.AddSingleton<ProxmoxTemplateRegistry>();
+            services.AddSingleton<IImageTemplateBackend, ProxmoxImageTemplateBackend>();
             services.AddSingleton<IGuestShell, WinRmGuestShell>();
             services.AddSingleton<IGuestShell, QemuGuestAgentShell>();
         }
@@ -109,6 +111,7 @@ public static class AgentServiceCollectionExtensions
         services.AddSingleton<EnvironmentStore>();
         services.AddSingleton<EnvironmentAccessService>();
         services.AddSingleton<EnvironmentProvisioner>();
+        services.AddSingleton<ImageVmFactory>();
         services.AddSingleton<EnvironmentService>();
         services.AddHostedService<ExpiredEnvironmentCleanupService>();
 

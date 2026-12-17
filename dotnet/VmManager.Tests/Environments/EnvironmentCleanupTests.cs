@@ -6,6 +6,7 @@ using VmManager.Agent.Features.Guest;
 using VmManager.Agent.Features.Network;
 using VmManager.Agent.Features.Templates;
 using VmManager.Agent.Services;
+using VmManager.Agent.Services.ImageVms;
 using VmManager.Agent.Services.Monitoring;
 using VmManager.Catalog.Shared;
 using VmManager.Contracts.Models;
@@ -111,6 +112,7 @@ public class EnvironmentCleanupTests : IDisposable
             templates,
             vmMetadata,
             authorization,
+            new ImageVmFactory(backend, settings, NullLogger<ImageVmFactory>.Instance),
             NullLogger<EnvironmentService>.Instance
         );
     }
